@@ -53,6 +53,9 @@ pub struct Row {
     pub status: RowStatus,
     pub receipt: Option<Receipt>,
     pub review_note: String,
+    /// The verdict holds, and the source list is not the one that the editor saw.
+    #[serde(default, skip_serializing_if = "is_unset")]
+    pub sources_changed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attribution_draft: Option<AttributionDraft>,
     pub needs_review: bool,
@@ -73,6 +76,11 @@ impl Row {
         self.content_status() == Some(ContentStatus::Unverified)
             || matches!(self.status, RowStatus::Pending | RowStatus::Decided(Partial | Held | Contradicted))
     }
+}
+
+/// Whether a mark or a count is left out of the JSON, which then equals that of earlier versions.
+fn is_unset<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<Receipt>>, D::Error> {
@@ -98,6 +106,11 @@ pub struct Report {
     pub partial_count: usize,
     pub held_count: usize,
     pub contradicted_count: usize,
+    #[serde(skip_serializing_if = "is_unset")]
+    pub no_claim_count: usize,
+    /// The rows with `sources_changed`.
+    #[serde(skip_serializing_if = "is_unset")]
+    pub sources_changed_count: usize,
 }
 
 impl Report {
@@ -120,6 +133,8 @@ impl Report {
             partial_count: count(Status::Partial),
             held_count: count(Status::Held),
             contradicted_count: count(Status::Contradicted),
+            no_claim_count: count(Status::NoClaim),
+            sources_changed_count: rows.iter().filter(|row| row.sources_changed).count(),
             rows,
         }
     }
@@ -198,6 +213,7 @@ pub fn prepare(article: &str, catalog: &Catalog, receipts: &[SavedReceipt]) -> R
             status: RowStatus::Pending,
             receipt: None,
             review_note: String::new(),
+            sources_changed: false,
             attribution_draft: None,
             needs_review: true,
             draft_pending: None,
@@ -236,6 +252,21 @@ mod tests {
         assert_eq!(rows("끝났다. 끝났다. 시작했다. 끝났다."), [2, 1, 1]);
         assert_eq!(rows("끝났다.\n\n끝났다."), [1, 1]);
         assert_eq!(rows("그는 “끝났다”고 말했다. 그는 “끝났다”고 말했다."), [1, 1]);
+    }
+
+    #[test]
+    fn a_mark_and_its_counts_are_left_out_when_unset() {
+        let plain = report("참여자는 50명이다. 사진=시청 제공");
+        let mut rows = plain.rows.clone();
+        let text = json!(plain).to_string();
+        assert!(!text.contains("sourcesChanged") && !text.contains("noClaimCount"));
+        rows[0].sources_changed = true;
+        (rows[1].status, rows[1].needs_review) = (RowStatus::Decided(Status::NoClaim), false);
+        let marked = Report::new(&plain.article, rows);
+        assert_eq!((marked.sources_changed_count, marked.no_claim_count, marked.pending_count), (1, 1, 1));
+        let saved = json!(marked);
+        assert_eq!((&saved["rows"][0]["sourcesChanged"], &saved["noClaimCount"]), (&json!(true), &json!(1)));
+        assert!(Report::deserialize(&saved).is_ok_and(|report| report == marked));
     }
 
     #[test]

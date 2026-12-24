@@ -4,7 +4,9 @@ mod poll;
 
 use crate::verdict::Status;
 use crate::wording::{allegation, attributed, event_fact, has_assessment, quantitative};
+use journal_source::js::Re;
 use journal_source::re;
+use std::ops::Range;
 
 /// What to check in a passage, and the verdicts that it allows.
 pub(crate) struct Triage {
@@ -12,23 +14,36 @@ pub(crate) struct Triage {
     pub allowed_statuses: Vec<Status>,
 }
 
+/// A short quotation followed by a case particle. Whether it is a name, `is_title` says.
+fn quoted_name() -> &'static Re {
+    re!(
+        r#"[“"]([^“”"\n]{1,30}[^다라요까죠\s.!?])[”"](?=(?:을|를|이|가|은|는|의|과|와|에|에서|으로|로|도)(?:[\s.,]|$))"#
+    )
+}
+
+fn is_title(name: &str) -> bool {
+    !has_assessment(name) && ![quantitative(), event_fact(), allegation()].iter().any(|re| re.test(name))
+}
+
+/// Where the quoted names of the text stand, with their quotation marks.
+pub(crate) fn quoted_names(text: &str) -> Vec<Range<usize>> {
+    let quotations = quoted_name().match_all(text).into_iter();
+    quotations.filter(|m| m.get(1).is_some_and(is_title)).map(|m| m.start()..m.end()).collect()
+}
+
 /// Whether the text reports speech, after quoted names are set aside.
 ///
 /// A short quoted name followed by a case particle (“노란봉투법”을) is a title, not speech.
 /// A quotation ending like a sentence (“시장은 사퇴하라”는) or carrying an evaluation,
 /// a figure, an event or an allegation is always speech.
+///
+/// Frozen: old receipts, the source suggestions of `suggest.rs` and the rules for a fact inside
+/// speech depend on this answer. A new reporting frame (공시했다, 집계했다, 조사한 결과) can add
+/// a verdict in `triage`, but it must not change this function.
 pub(crate) fn reports_speech(text: &str) -> bool {
-    let quoted_name = re!(
-        r#"[“"]([^“”"\n]{1,30}[^다라요까죠\s.!?])[”"](?=(?:을|를|이|가|은|는|의|과|와|에|에서|으로|로|도)(?:[\s.,]|$))"#
-    );
-    let titled = quoted_name.replace_all(text, |found| {
+    let titled = quoted_name().replace_all(text, |found| {
         let name = found.get(1).unwrap_or_default();
-        if has_assessment(name) || [quantitative(), event_fact(), allegation()].iter().any(|re| re.test(name))
-        {
-            found.all().to_owned()
-        } else {
-            format!("「{name}」")
-        }
+        if is_title(name) { format!("「{name}」") } else { found.all().to_owned() }
     });
     attributed().test(&titled)
 }
@@ -87,6 +102,24 @@ mod tests {
             reports_speech("국회가 “악법”을 논의했다.")
                 && reports_speech("“시장은 사퇴하라”는 구호가 나왔다.")
         );
+        let text = "의회가 “악법”을, 시장이 \"청년수당\"을 논의했다.";
+        let names: Vec<_> = quoted_names(text).into_iter().map(|name| &text[name]).collect();
+        assert_eq!(names, ["\"청년수당\""]);
+    }
+
+    /// Old receipts hold a fact on such rows without a second source.
+    #[test]
+    fn a_filing_or_a_survey_is_not_speech() {
+        for text in [
+            "회사는 매출 30억 원을 공시했다.",
+            "연구원은 올해 성장률을 2.1%로 전망했다.",
+            "통계청은 출생아를 23만 명으로 집계했다.",
+            "센터가 조사한 결과 이용자는 300명이었다.",
+            "시는 피해액을 5억 원으로 추산했다.",
+        ] {
+            assert!(!reports_speech(text) && !crate::reading::read(text).speech, "{text}");
+            assert_eq!(first_status(text), Status::Fact, "{text}");
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 /* Local editorial decisions. Source suggestions never issue a verdict. */
-// Rust answers: crates/journal-review/src (report.rs, receipt.rs, address.rs, filing.rs, source.rs).
+// Rust answers: crates/journal-review/src (report.rs, receipt.rs, address.rs, filing.rs, source.rs, numbers.rs).
 (function (root) {
   'use strict';
   const node = typeof module === 'object' && module.exports;
@@ -20,6 +20,9 @@
     validatePdfBinding: (hash, page) => hash === undefined ? undefined : call('validatePdfBinding', hash, page),
     isMock: source => call('isMock', {url:source?.url, originUrl:source?.originUrl}),
     pdfPageInLocator: (locator, page) => call('pdfPageInLocator', locator, String(page)),
+    // Advice beside a row, in UTF-16 offsets. It never changes a verdict.
+    unsupportedNumbers: (sentence, excerpts = []) => call('unsupportedNumbers', sentence, excerpts),
+    numberCheck: (sentence, excerpts = []) => call('numberCheck', sentence, excerpts),
     sameSourceDocument: (sources, a, b) => call('sameSourceDocument', sources, a, b),
     // JSON.stringify escapes half of a surrogate pair, so the checksum keeps it.
     digestValue: value => sha256Text(JSON.stringify(value)),

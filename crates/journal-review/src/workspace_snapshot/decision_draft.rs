@@ -1,7 +1,7 @@
 //! Open edits of verdicts.
 
 use crate::loose::{Field, is_truthy};
-use crate::verdict::{Content, ContentStatus, Judgment, RowStatus, Verdict};
+use crate::verdict::{Content, ContentStatus, Judgment, RowStatus, Status, Verdict};
 use journal_source::js::compare;
 use serde::Deserialize;
 use serde_json::Value;
@@ -26,8 +26,11 @@ pub struct DecisionDraft {
 impl DecisionDraft {
     /// Whether a work file may hold this draft.
     pub(super) fn is_valid(&self) -> bool {
-        let known =
-            |status: &str| status.is_empty() || serde_json::from_value::<RowStatus>(status.into()).is_ok();
+        let known = |status: &str| {
+            // No passage offers `no-claim` yet.
+            let read = serde_json::from_value::<RowStatus>(status.into());
+            status.is_empty() || read.is_ok_and(|status| status != RowStatus::Decided(Status::NoClaim))
+        };
         let known_content = |status: &str| serde_json::from_value::<ContentStatus>(status.into()).is_ok();
         self.status.get().is_some_and(|status| known(status))
             && self.reason.get().is_some()
@@ -87,25 +90,22 @@ fn receipt_key(judgment: &Judgment) -> DecisionKey<'_> {
         status: status.as_ref().and_then(Value::as_str).unwrap_or_default().to_owned(),
         reason: &judgment.reason,
         source_ids: sorted(&judgment.source_ids),
+        content_source_ids: sorted(judgment.content_source_ids()),
         ..DecisionKey::default()
     };
     match &judgment.verdict {
         Verdict::Partial { fact_span, .. } => key.details = vec![fact_span],
-        Verdict::Mixed { fact_span, opinion_span } => key.details = vec![fact_span, opinion_span],
+        Verdict::Mixed { fact_span, opinion_span, .. } => key.details = vec![fact_span, opinion_span],
         Verdict::Contradicted { correction } => key.details = vec![correction.as_deref().unwrap_or_default()],
         Verdict::Attribution(content) => {
-            let (status, reason, ids): (_, _, &[String]) = match content {
-                Content::Unverified => ("unverified", "", &[]),
-                Content::Opinion { reason } => ("opinion", reason.as_str(), &[]),
-                Content::Supported { reason, source_ids } => ("supported", reason.as_str(), source_ids),
-                Content::Contradicted { reason, source_ids, .. } => {
-                    ("contradicted", reason.as_str(), source_ids)
-                }
+            key.details = match content {
+                Content::Unverified => vec!["unverified", ""],
+                Content::Opinion { reason } => vec!["opinion", reason],
+                Content::Supported { reason, .. } => vec!["supported", reason],
+                Content::Contradicted { reason, .. } => vec!["contradicted", reason],
             };
-            key.details = vec![status, reason];
-            key.content_source_ids = sorted(ids);
         }
-        Verdict::Fact | Verdict::Opinion | Verdict::Held => {}
+        Verdict::Fact { .. } | Verdict::Opinion | Verdict::Held | Verdict::NoClaim => {}
     }
     key
 }
@@ -155,9 +155,12 @@ mod tests {
     fn a_draft_needs_all_text_fields() {
         let valid = json!({"status": "", "reason": "", "sourceIds": [], "factSpan": "", "opinionSpan": ""});
         assert!(draft(valid.clone()).is_valid());
-        for (key, value) in
-            [("status", json!("unknown")), ("sourceIds", json!([1])), ("contentStatus", json!(""))]
-        {
+        for (key, value) in [
+            ("status", json!("unknown")),
+            ("status", json!("no-claim")),
+            ("sourceIds", json!([1])),
+            ("contentStatus", json!("")),
+        ] {
             let mut changed = valid.clone();
             changed[key] = value;
             assert!(!draft(changed).is_valid(), "{key}");

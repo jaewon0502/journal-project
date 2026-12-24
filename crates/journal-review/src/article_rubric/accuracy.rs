@@ -46,9 +46,10 @@ fn classify(row: &Row) -> ClassifiedRow {
     };
     use Category::*;
     match &receipt.body.judgment.verdict {
-        Verdict::Fact => result(Supported, "원자료 지지", &row.text),
+        Verdict::Fact { .. } => result(Supported, "원자료 지지", &row.text),
         Verdict::Contradicted { .. } => result(Contradicted, "원문이 근거와 충돌", &row.text),
         Verdict::Opinion => result(Excluded, "의견·평가", &row.text),
+        Verdict::NoClaim => result(Excluded, "확인할 주장 없음", &row.text),
         Verdict::Mixed { fact_span, .. } => result(Supported, "사실 구절만 지지", fact_span),
         Verdict::Partial { fact_span, .. } => result(Unresolved, "부분 확인 · 나머지 미확인", fact_span),
         Verdict::Attribution(Content::Contradicted { claim, .. }) => {

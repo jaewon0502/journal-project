@@ -1,7 +1,7 @@
 //! Checks a verdict before it is recorded.
 
 use crate::address::origin_address;
-use crate::error::{Result, refuse};
+use crate::error::Error;
 use crate::loose::{self, Field};
 use crate::source::{Catalog, Source, nonblank, related_documents};
 use crate::spans::{checked_clause, outside, strict_span};
@@ -12,8 +12,11 @@ use journal_source::js::{compare, trim};
 use journal_source::re;
 use serde::Deserialize;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
+
+use RefusalKind::{Independence, Input, MissingSource, WordRule};
 
 /// A verdict as a form or a work file holds it, before any check.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -39,6 +42,44 @@ impl DecisionInput {
     }
 }
 
+/// What the refusal of a verdict rests on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusalKind {
+    /// The wording of the passage does not allow the verdict. Only this kind can change
+    /// for an old record when the word rules change.
+    WordRule,
+    /// A source for the content is the speech record again, or a copy of it.
+    Independence,
+    /// A source for the content only repeats turns of the cited speech.
+    RepeatedSpeech,
+    /// A needed source is not chosen, not registered or named twice.
+    MissingSource,
+    /// A field is empty, malformed or does not fit the passage.
+    Input,
+}
+
+/// A refused verdict. As an [`Error`] it is only its message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub kind: RefusalKind,
+    pub error: Error,
+}
+
+impl RefusalKind {
+    pub(crate) fn refuse<T>(self, message: impl Into<Cow<'static, str>>) -> Result<T, Refusal> {
+        Err(self.with(Error::Refused(message.into())))
+    }
+    fn with(self, error: Error) -> Refusal {
+        Refusal { kind: self, error }
+    }
+}
+
+impl From<Refusal> for Error {
+    fn from(refusal: Refusal) -> Self {
+        refusal.error
+    }
+}
+
 /// The ids when each is registered and none repeats.
 fn known_ids(ids: &Field<Vec<String>>, catalog: &Catalog) -> Option<Vec<String>> {
     let ids = ids.get()?;
@@ -51,44 +92,51 @@ fn known_ids(ids: &Field<Vec<String>>, catalog: &Catalog) -> Option<Vec<String>>
     Some(ids)
 }
 
-/// Check a verdict on `text` against the verdicts that the passage allows.
+/// Check a verdict on `text` against the verdicts that the passage allows. Whether the content
+/// sources only repeat the speech is a separate check, `speech::repeats_speech`.
 pub(crate) fn judge(
     text: &str,
     allowed: &[Status],
     decision: &DecisionInput,
     catalog: &Catalog,
-) -> Result<Judgment> {
+) -> Result<Judgment, Refusal> {
     if decision.acknowledged != Field::Given(true) {
-        return refuse("원문과 판단 범위를 직접 확인했다는 표시가 필요합니다.");
+        return Input.refuse("원문과 판단 범위를 직접 확인했다는 표시가 필요합니다.");
     }
-    let Some(status) = decision.status.get().copied().filter(|status| allowed.contains(status)) else {
-        return refuse("이 구간의 발언·평가·사실 범위를 구분하는 처리를 선택하세요.");
-    };
+    let choose_status = "이 구간의 발언·평가·사실 범위를 구분하는 처리를 선택하세요.";
+    let Some(status) = decision.status.get().copied() else { return Input.refuse(choose_status) };
+    if !allowed.contains(&status) {
+        return WordRule.refuse(choose_status);
+    }
     if !nonblank(decision.reason.text()) {
-        return refuse("판단 이유 또는 추가로 확인할 내용을 적으세요.");
+        return Input.refuse("판단 이유 또는 추가로 확인할 내용을 적으세요.");
     }
     let Some(source_ids) = known_ids(&decision.source_ids, catalog) else {
-        return refuse("목록에서 확인한 근거를 다시 선택하세요.");
+        return MissingSource.refuse("목록에서 확인한 근거를 다시 선택하세요.");
     };
-    if source_ids.is_empty() && !matches!(status, Status::Opinion | Status::Held) {
-        return refuse("직접 확인한 원자료를 하나 이상 선택하세요.");
+    if source_ids.is_empty() && !matches!(status, Status::Opinion | Status::Held | Status::NoClaim) {
+        return MissingSource.refuse("직접 확인한 원자료를 하나 이상 선택하세요.");
     }
     let verdict = match status {
-        Status::Fact => Verdict::Fact,
+        Status::Fact => Verdict::Fact { reported: None },
         Status::Opinion => Verdict::Opinion,
         Status::Held => Verdict::Held,
+        // No passage offers it yet.
+        Status::NoClaim => return WordRule.refuse(choose_status),
         Status::Attribution => Verdict::Attribution(check_content(text, decision, catalog, &source_ids)?),
         Status::Contradicted => Verdict::Contradicted { correction: checked_correction(text, decision)? },
         Status::Partial | Status::Mixed => {
-            let fact = strict_span(text, &decision.fact_span, "확인한 사실 구절")?;
-            checked_clause(text, &fact)?;
+            let fact = strict_span(text, &decision.fact_span, "확인한 사실 구절");
+            let fact = fact.map_err(|error| Input.with(error))?;
+            checked_clause(text, &fact).map_err(|error| WordRule.with(error))?;
             let fact_span = text[fact.clone()].to_owned();
             if status == Status::Mixed {
-                Verdict::Mixed { opinion_span: opinion_span(text, &fact, decision)?, fact_span }
+                let opinion_span = opinion_span(text, &fact, decision)?;
+                Verdict::Mixed { fact_span, opinion_span, reported: None }
             } else {
                 let remaining_spans = outside(text, &[&fact]);
                 if !remaining_spans.iter().any(|span| re!(r"[\p{L}\p{N}]").test(span)) {
-                    return refuse("미확인 주장이 남는 구간을 구별하세요.");
+                    return Input.refuse("미확인 주장이 남는 구간을 구별하세요.");
                 }
                 Verdict::Partial { fact_span, remaining_spans }
             }
@@ -98,29 +146,31 @@ pub(crate) fn judge(
 }
 
 /// The replacement wording, when the editor gave one and checked it.
-fn checked_correction(text: &str, decision: &DecisionInput) -> Result<Option<String>> {
+fn checked_correction(text: &str, decision: &DecisionInput) -> Result<Option<String>, Refusal> {
     let correction = decision.correction.text();
     if correction.is_empty() && !decision.correction.is_malformed() {
         return Ok(None);
     }
     let checked = decision.correction_checked == Field::Given(true);
     if !checked || !nonblank(correction) || trim(correction) == trim(text) {
-        return refuse("원문과 다른 정정 문구를 입력하고 근거가 정정 문구 전체를 지지하는지 확인하세요.");
+        return Input
+            .refuse("원문과 다른 정정 문구를 입력하고 근거가 정정 문구 전체를 지지하는지 확인하세요.");
     }
     Ok(Some(correction.to_owned()))
 }
 
 /// The judgment that completes a passage beside its checked fact.
-fn opinion_span(text: &str, fact: &Range<usize>, decision: &DecisionInput) -> Result<String> {
-    let opinion = strict_span(text, &decision.opinion_span, "평가 구절")?;
+fn opinion_span(text: &str, fact: &Range<usize>, decision: &DecisionInput) -> Result<String, Refusal> {
+    let opinion =
+        strict_span(text, &decision.opinion_span, "평가 구절").map_err(|error| Input.with(error))?;
     if fact.start < opinion.end && opinion.start < fact.end {
-        return refuse("사실과 평가 구절이 겹칩니다.");
+        return Input.refuse("사실과 평가 구절이 겹칩니다.");
     }
     let mut spans = [fact, &opinion];
     spans.sort_by_key(|span| span.start);
     let punctuation = re!(r"^[\s\p{P}]*$");
     if outside(text, &spans).iter().any(|gap| !punctuation.test(gap)) {
-        return refuse(
+        return Input.refuse(
             "사실·평가 구절에 포함되지 않은 말이 있습니다. 두 구절에 포함하거나 부분 확인으로 남겨 주세요.",
         );
     }
@@ -128,7 +178,8 @@ fn opinion_span(text: &str, fact: &Range<usize>, decision: &DecisionInput) -> Re
     if (has_assessment(fact) && !has_assessment(opinion))
         || (!forecast().test(opinion) && (quantitative().test(opinion) || event_fact().test(opinion)))
     {
-        return refuse("평가로 표시한 구절에 확인할 사실이 있거나 사실과 평가 구절의 위치가 바뀌었습니다.");
+        return WordRule
+            .refuse("평가로 표시한 구절에 확인할 사실이 있거나 사실과 평가 구절의 위치가 바뀌었습니다.");
     }
     Ok(opinion.to_owned())
 }
@@ -146,22 +197,23 @@ fn check_content(
     decision: &DecisionInput,
     catalog: &Catalog,
     speech_ids: &[String],
-) -> Result<Content> {
+) -> Result<Content, Refusal> {
     let status = match decision.content_status {
         Field::Absent | Field::Null => ContentStatus::Unverified,
-        Field::Malformed(_) => return refuse("발언 내용의 검토 상태를 확인하세요."),
+        Field::Malformed(_) => return Input.refuse("발언 내용의 검토 상태를 확인하세요."),
         Field::Given(status) => status,
     };
     if status == ContentStatus::Unverified {
         return Ok(Content::Unverified);
     }
     if decision.content_checked != Field::Given(true) || !nonblank(decision.content_reason.text()) {
-        return refuse("발언 내용의 범위와 판단 이유를 확인하세요.");
+        return Input.refuse("발언 내용의 범위와 판단 이유를 확인하세요.");
     }
     let reason = decision.content_reason.text().to_owned();
     if status == ContentStatus::Opinion {
         if !SpeechScope::read(original).all_nonfactual {
-            return refuse("발언에 남은 사실·의혹을 별도 근거로 확인하거나 내용 미확인으로 남겨 주세요.");
+            return WordRule
+                .refuse("발언에 남은 사실·의혹을 별도 근거로 확인하거나 내용 미확인으로 남겨 주세요.");
         }
         return Ok(Content::Opinion { reason });
     }
@@ -170,7 +222,7 @@ fn check_content(
     require_assertion(text, &scope, status)?;
     let claim = if status == ContentStatus::Contradicted {
         let Some(claim) = single_assertion(original, text, &scope) else {
-            return refuse(
+            return WordRule.refuse(
                 "화자가 직접 단정한 하나의 사실 진술만 대조하세요. 부인·질문·약속이거나 범위가 모호하면 발언 내용 미확인으로 남겨 주세요.",
             );
         };
@@ -180,7 +232,7 @@ fn check_content(
     };
     let Some(source_ids) = known_ids(&decision.content_source_ids, catalog).filter(|ids| !ids.is_empty())
     else {
-        return refuse("발언의 내용 자체를 확인한 별도의 원자료를 선택하세요.");
+        return MissingSource.refuse("발언의 내용 자체를 확인한 별도의 원자료를 선택하세요.");
     };
     require_independent(&source_ids, speech_ids, catalog)?;
     Ok(match claim {
@@ -190,16 +242,16 @@ fn check_content(
 }
 
 /// Refuse to judge estimates, expectations, judgments, questions and denials as facts.
-fn require_assertion(text: &str, scope: &SpeechScope, status: ContentStatus) -> Result<()> {
+fn require_assertion(text: &str, scope: &SpeechScope, status: ContentStatus) -> Result<(), Refusal> {
     if scope.frame_fact && status == ContentStatus::Supported {
-        return refuse(
+        return WordRule.refuse(
             "인용 밖에도 확인할 사실이 있습니다. 발언 귀속만 기록하거나, 독립적으로 확인한 절이 있으면 ‘일부 사실만 확인’을 골라 그 구절을 지정하세요.",
         );
     }
     let content = if scope.quotes.is_empty() { text.to_owned() } else { scope.quotes.join(" ") };
     let estimate = re!(r"(?:것으로|것이라(?:고)?|으로|로)\s*(?:추정|추산)(?:된|될|됐|했|하|한|되|됩)");
     if estimate.test(&content) {
-        return refuse(
+        return WordRule.refuse(
             "추정치를 실제 확정된 수치로 판정하기 어려우면 내용 미확인으로 남기고, 자료가 제시한 수치의 성격을 기록하세요.",
         );
     }
@@ -212,7 +264,7 @@ fn require_assertion(text: &str, scope: &SpeechScope, status: ContentStatus) -> 
         || expectation.test(&content)
         || (future.test(&content) && !recorded_decision.test(&content))
     {
-        return refuse(
+        return WordRule.refuse(
             "전망은 발언 당시의 예상으로 기록하세요. 실제 결과를 판단할 자료가 부족하면 내용 미확인으로 남겨 주세요.",
         );
     }
@@ -226,7 +278,8 @@ fn require_assertion(text: &str, scope: &SpeechScope, status: ContentStatus) -> 
         && only_reports(trim(speech_act))
         && ends_in_value_judgment(quote)
     {
-        return refuse("화자의 가치 판단은 의견으로 기록하고, 함께 언급된 사실은 범위를 구분해 확인하세요.");
+        return WordRule
+            .refuse("화자의 가치 판단은 의견으로 기록하고, 함께 언급된 사실은 범위를 구분해 확인하세요.");
     }
     let question = re!(r"[?？]|겠(?:다|습니)|(?:인가요|일까요|나요|습니까)[.!]?$");
     let denial_of_quote = re!(r"아니(?:라|었|냐)|사실이\s*아니");
@@ -237,7 +290,7 @@ fn require_assertion(text: &str, scope: &SpeechScope, status: ContentStatus) -> 
         || (closing.is_some() && denial_of_quote.test(speech_act))
         || denial_question_or_promise.test(speech_act)
     {
-        return refuse(
+        return WordRule.refuse(
             "부인·질문·약속의 원발언을 확인하고, 발언 속 표현을 독립된 사실로 단정하기 어려우면 내용 미확인으로 남겨 주세요.",
         );
     }
@@ -245,16 +298,21 @@ fn require_assertion(text: &str, scope: &SpeechScope, status: ContentStatus) -> 
 }
 
 /// Refuse sources that only carry the speech again.
-fn require_independent(source_ids: &[String], speech_ids: &[String], catalog: &Catalog) -> Result<()> {
+pub(crate) fn require_independent(
+    source_ids: &[String],
+    speech_ids: &[String],
+    catalog: &Catalog,
+) -> Result<(), Refusal> {
+    let unreadable = |error| Independence.with(error);
     let speech: Vec<&Source> = speech_ids.iter().filter_map(|id| catalog.get(id)).collect();
-    let speech_documents = related_documents(catalog.sources(), &speech)?;
+    let speech_documents = related_documents(catalog.sources(), &speech).map_err(unreadable)?;
     let speech_excerpts: HashSet<String> =
         speech.iter().map(|source| excerpt_identity(&source.excerpt)).collect();
     for source in source_ids.iter().filter_map(|id| catalog.get(id)) {
-        if speech_documents.contains(&origin_address(&source.url)?)
+        if speech_documents.contains(&origin_address(&source.url).map_err(unreadable)?)
             || speech_excerpts.contains(&excerpt_identity(&source.excerpt))
         {
-            return refuse(
+            return Independence.refuse(
                 "발언과 다른 원자료가 필요합니다. 같은 문서, 그 문서를 재인용한 자료, 같은 발췌문은 발언 내용의 독립 근거가 될 수 없습니다.",
             );
         }
@@ -283,12 +341,15 @@ mod tests {
             input.extend(fields.clone());
         }
         let judged = judge(text, &Status::ALL, &DecisionInput::read(&input), &catalog());
-        judged.map(|judgment| judgment.verdict).map_err(|error| error.to_string())
+        judged.map(|judgment| judgment.verdict).map_err(|refusal| refusal.error.to_string())
     }
 
     #[test]
     fn a_verdict_needs_grounds() {
-        assert_eq!(check("참여자는 50명이다.", json!({"status": "fact"})), Ok(Verdict::Fact));
+        assert_eq!(
+            check("참여자는 50명이다.", json!({"status": "fact"})),
+            Ok(Verdict::Fact { reported: None })
+        );
         for missing in [
             json!({"status": "fact", "acknowledged": false}),
             json!({"status": "fact", "reason": " "}),
@@ -351,5 +412,43 @@ mod tests {
         assert!(spans("예산은 3억 원이고", "의회는 무책임하다.").is_ok());
         assert!(spans("예산은 3억 원이고", "무책임하다.").is_err());
         assert!(spans("의회는 무책임하다.", "예산은 3억 원이고").is_err());
+    }
+    #[test]
+    fn a_refusal_says_what_it_rests_on() {
+        let kind = |text: &str, fields: serde_json::Value| {
+            let mut input = json!({"acknowledged": true, "reason": "대조했다", "sourceIds": ["speech"], "contentChecked": true, "contentReason": "명부와 대조했다"});
+            if let (Some(input), Some(fields)) = (input.as_object_mut(), fields.as_object()) {
+                input.extend(fields.clone());
+            }
+            judge(text, &Status::ALL, &DecisionInput::read(&input), &catalog())
+                .err()
+                .map(|refusal| refusal.kind)
+        };
+        let plain = "예산은 3억 원이고 의회는 무책임하다.";
+        for (fields, expected) in [
+            (json!({"status": "fact"}), None),
+            (json!({"status": "fact", "acknowledged": false}), Some(Input)),
+            (json!({"status": "unknown"}), Some(Input)),
+            (json!({"status": "no-claim"}), Some(WordRule)),
+            (json!({"status": "fact", "sourceIds": []}), Some(MissingSource)),
+            (json!({"status": "fact", "sourceIds": ["none"]}), Some(MissingSource)),
+            (json!({"status": "partial", "factSpan": "없다"}), Some(Input)),
+            (json!({"status": "partial", "factSpan": "예산은 3억"}), Some(WordRule)),
+        ] {
+            assert_eq!(kind(plain, fields.clone()), expected, "{fields}");
+        }
+        // Without a source, too: a byline has none.
+        let no_claim =
+            json!({"acknowledged": true, "reason": "바이라인", "status": "no-claim", "sourceIds": []});
+        let refused = judge("김하나 기자", &[Status::NoClaim], &DecisionInput::read(&no_claim), &catalog());
+        assert_eq!(refused.map_err(|refusal| refusal.kind), Err(WordRule));
+        let speech = |status: &str, ids: &[&str]| {
+            let fields = json!({"status": "attribution", "contentStatus": status, "contentSourceIds": ids});
+            kind("시장은 “참여자는 50명이다.”라고 말했다.", fields)
+        };
+        assert_eq!(speech("supported", &["record"]), None);
+        assert_eq!(speech("opinion", &[]), Some(WordRule));
+        assert_eq!(speech("supported", &[]), Some(MissingSource));
+        assert_eq!(speech("supported", &["copy"]), Some(Independence));
     }
 }

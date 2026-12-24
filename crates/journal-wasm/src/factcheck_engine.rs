@@ -5,6 +5,7 @@ use journal_review::decision::DecisionInput;
 use journal_review::digest_value;
 use journal_review::error::Error;
 use journal_review::filing::{FilingSource, filing_source_caution};
+use journal_review::numbers::{NumberCheck, unsupported_numbers};
 use journal_review::receipt::{SOURCES_CHANGED, SavedReceipt, decide};
 use journal_review::report::{Row, prepare};
 use journal_review::source::{Catalog, Source, SourceInput, same_source_document, validate_pdf_binding};
@@ -52,12 +53,32 @@ pub fn call(name: &str, args: Args) -> Answer {
             let sources: Vec<Source> = args.typed(0)?;
             value(same_source_document(&sources, &args.typed(1)?, &args.typed(2)?)?)
         }
+        "unsupportedNumbers" => value(number_check(&args)?.unsupported),
+        "numberCheck" => value(number_check(&args)?),
         "digestValue" => Ok(digest_value(args.value(0)).into()),
         "sha256Text" => Ok(sha256_text(&args.typed::<String>(0)?).into()),
         _ => Err(Failure::Unported),
     }
 }
 
+fn number_check(args: &Args) -> Result<NumberCheck, Failure> {
+    Ok(unsupported_numbers(&args.typed::<String>(0)?, &args.typed::<Vec<String>>(1)?))
+}
+
 pub fn is_mock_source(source: &Value) -> bool {
     is_mock(source["url"].as_str(), source["originUrl"].as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::answer;
+    use serde_json::json;
+
+    #[test]
+    fn the_number_check_has_two_names() {
+        let args = [json!("참여자는 50명이다."), json!(["참여자 40명"])];
+        let answer = |name| answer("factcheck-engine", name, &args);
+        assert_eq!(answer("numberCheck"), json!({"result": {"unsupported": [], "calculated": []}}));
+        assert_eq!(answer("unsupportedNumbers"), json!({"result": []}));
+    }
 }
