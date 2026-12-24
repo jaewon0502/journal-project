@@ -492,7 +492,8 @@ impl<'a> Comparison<'a> {
             if *self.school_years.get_or_init(school) {
                 return None;
             }
-            let year = term.year().and_then(|year| year.trim_end_matches('년').parse().ok());
+            let year = term.year().or_else(|| term.year_right_before());
+            let year = year.and_then(|year| year.trim_end_matches('년').parse().ok());
             if term.place.table.is_some() {
                 return year;
             }

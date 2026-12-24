@@ -285,7 +285,8 @@ fn is_speech_of_another_time(text: &str, before: &str, between: &str) -> bool {
 }
 
 /// Whether the words after the time name only what is counted. A word that the excerpts do not
-/// have can be anything, 지난해 조직 개편으로 직원은 372명, and then the year may be its own.
+/// have can be anything, 지난해 조직 개편으로 직원은 372명, and then the year may be its own. Beside
+/// a word that they have it is part of the same name: 복지 예산은 where the table says 복지.
 fn names_an_item(
     lead: &str,
     earlier: &[&Figure],
@@ -305,16 +306,53 @@ fn names_an_item(
         }
         words.push_str(&lead[at..part.end]);
         let words = re!(COUNTING).replace_all(&words, |_| " ".into());
-        re!(r"[가-힣A-Za-z]+").match_all(&words).iter().all(|word| {
+        // Words with nothing but spaces between them, up to the first particle.
+        let mut phrase = Phrase::default();
+        let mut end = 0;
+        let mut all_named = true;
+        for word in re!(r"[가-힣A-Za-z]+").match_all(&words) {
+            if !words[end..word.start()].trim().is_empty() {
+                all_named &= std::mem::take(&mut phrase).is_a_name("");
+            }
+            end = word.end();
             let word = word.all();
             let bare = re!(
                 r"(?<=[가-힣A-Za-z])(?:에서[는도]?|에게|에[는도만]|엔|으로[는도]?|이며|이고|[은는이가을를의에로와과도만])$"
             )
             .remove_first(word);
-            is_plain(word) || is_plain(&bare) || known(word) || known(&bare)
-        })
+            if known(word) || known(&bare) {
+                phrase.known = true;
+            } else if !is_plain(word) && !is_plain(&bare) {
+                phrase.strange = true;
+                phrase.event |= re!(format!("^(?:{EVENTS}|{ONCE})")).test(word);
+            }
+            if bare.len() < word.len() {
+                all_named &= std::mem::take(&mut phrase).is_a_name(&word[bare.len()..]);
+            }
+        }
+        all_named && phrase.is_a_name("")
     })
 }
+
+/// What the excerpts know of the words of one name.
+#[derive(Default)]
+struct Phrase {
+    known: bool,
+    strange: bool,
+    event: bool,
+}
+
+impl Phrase {
+    fn is_a_name(&self, particle: &str) -> bool {
+        let is_told = matches!(particle, "" | "은" | "는" | "이" | "가" | "도" | "을" | "를");
+        !self.strange || self.known && !self.event && is_told
+    }
+}
+
+/// More that 지난해 can date before a name: 지난해 착공 도로, 올해 발표 기준 실업자, 지난해 사고
+/// 현장인 공장.
+const ONCE: &str = "발표|공표|공개|보도|조사|집계|통계|결산|감사|신규|착공|입주|입학|졸업|합격|채용|가입|매입|구입|조성|확정|지정|선정|당첨|이전|취항|출시|발매|개봉|데뷔|퇴직|이적|입단|귀국|출소|승진|\
+    [가-힣]*(?<!외국|장애|직장|노|군|법|상|개|성|여|타|연예|정치|경제|언론|체육|문화|종교|미국|일본|중국)인$";
 
 /// Words that go with any count: 말, 모두, 평균, 건수, 사람.
 fn is_plain(word: &str) -> bool {
@@ -349,11 +387,16 @@ pub(super) fn is_limit(tail: &str, limit: f64, value: f64) -> bool {
 }
 
 /// A year that is one of the whole line or clause: 2024년: 대출 6만 권, 방문자 14만 명, or
-/// 2024년 한 해 동안 불은 1,926건 났다, where 한 해 is an amount of its own.
+/// 2024년 한 해 동안 불은 1,926건 났다, where 한 해 is an amount of its own, or one of the whole
+/// series of quarters or months.
 pub(super) fn whole_year(lead: &str) -> Option<u32> {
     let clause = re!(r"(?<!\d)((?:19|20)\d\d)년\s한\s해[^\d.!?;\n]*$").exec(lead);
     let line = re!(r"(?:^|\n)[ \t]*(?:[-·•○ㆍ*]\s*)?((?:19|20)\d\d)년?\s?:((?:(?!(?:19|20)\d\d년)[^\n])*)$");
-    clause.or_else(|| line.exec(lead))?.get(1)?.parse().ok()
+    // 2024년 1분기 71조원, 2분기 74조원, 3분기
+    let series = re!(
+        r"(?<!\d)((?:19|20)\d\d)년\s?(?:(?:[1-4]분기|1?\d월|[상하]반기)\s?[\d.,]+\s?(?:[조억만천]\s?[\d.,]*\s?)*[가-힣%]{0,3}\s?[,·]\s?)+(?:[1-4]분기|1?\d월|[상하]반기)\s?$"
+    );
+    clause.or_else(|| line.exec(lead)).or_else(|| series.exec(lead))?.get(1)?.parse().ok()
 }
 
 /// The words between the year of an excerpt and an amount at `at`, which follows these figures.
@@ -537,8 +580,13 @@ mod tests {
         ] {
             assert_eq!(year_beside(sentence, &budget), Some(2025), "{sentence}");
         }
-        for sentence in ["지난해 우승팀의 예산은 52억 원이다.", "지난해 규정에 맞춘 예산은 52억 원이다."]
-        {
+        assert_eq!(year_beside("지난해 복지 예산은 52억 원이다.", &budget), Some(2025));
+        for sentence in [
+            "지난해 우승팀의 예산은 52억 원이다.",
+            "지난해 규정에 맞춘 예산은 52억 원이다.",
+            "지난해 착공 도로 예산은 52억 원이다.",
+            "지난해 예산 삭감으로 적자는 52억 원이다.",
+        ] {
             assert_eq!(year_beside(sentence, &budget), None, "{sentence}");
         }
         // The base of a comparison is no item.

@@ -1163,6 +1163,24 @@ fn a_later_year_counts_only_beside_the_year_that_is_meant() {
 }
 
 #[test]
+fn the_year_of_a_plain_statement_is_found_in_usual_excerpts() {
+    let welfare = "(단위: 억 원)\n구분 | 2024년 | 2025년 | 2026년\n복지 | 1,612 | 1,745 | 1,890";
+    let visitors = "관광객 통계 (2026년 2월 발표)\n2024년 1,637만 명\n2025년 1,873만 명";
+    let sales = "매출: 2024년 2분기 74.1조원, 3분기 79.1조원, 2025년 2분기 74.6조원, 3분기 86.1조원";
+    for (sentence, excerpt, expected) in [
+        ("지난해 복지 예산은 1,612억 원이었다.", welfare, "1,612억 원:other-year 2025년"),
+        ("올해 복지 예산은 1,745억 원이다.", welfare, "1,745억 원:other-year 2026년"),
+        ("지난해 복지 예산은 1,745억 원이었다.", welfare, ""),
+        ("지난해 관광객은 1,637만 명이다.", visitors, "1,637만 명:other-year 2025년"),
+        ("지난해 관광객은 1,873만 명이다.", visitors, ""),
+        ("지난해 3분기 매출은 79조1000억 원이다.", sales, "79조1000억 원:other-year 2025년"),
+        ("지난해 3분기 매출은 86조1000억 원이다.", sales, ""),
+    ] {
+        assert_eq!(dated(sentence, excerpt), expected, "{sentence}");
+    }
+}
+
+#[test]
 fn a_calculation_over_several_years_is_no_better_than_the_one_of_another_year() {
     let how = |sentence: &str| dated(sentence, YEARS);
     // 9억 원 is the change of 2026 too, and 52 - 43 goes back to 2023.

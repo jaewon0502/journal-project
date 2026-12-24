@@ -147,6 +147,14 @@ impl Term<'_> {
         let year = years.next()?;
         years.all(|other| other == year).then_some(year)
     }
+    /// The year that stands right before an amount in a text. The date of a title before it,
+    /// (2026년 2월 발표), is another matter.
+    pub fn year_right_before(&self) -> Option<&str> {
+        let Place { names, own, table, .. } = self.place;
+        // The year of an earlier amount is no word of this one.
+        let last = names.last().filter(|_| table.is_none() && *own > 0)?;
+        re!(r"^(?:19|20)\d\d년$").test(last).then_some(last)
+    }
 }
 
 /// A term with its item and its time, for comparing many of them.
