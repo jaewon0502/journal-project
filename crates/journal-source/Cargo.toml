@@ -1,0 +1,19 @@
+[package]
+name = "journal-source"
+description = "Reads printed tables, periods and transcripts in Journal source documents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# ECMAScript regex semantics (lookbehind, \s, \d) keep the ported patterns identical to the JavaScript originals.
+regress = "0.12"
+serde = { version = "1", features = ["derive"] }
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+serde_json = "1"
