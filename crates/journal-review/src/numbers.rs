@@ -9,6 +9,7 @@
 //! * `terms` sorts the amounts of the excerpts by the names and the times of the sentence.
 //! * `cues` reads the words that ask for arithmetic, and `lists` finds what can be counted.
 //! * `derive` compares values and looks for one step of arithmetic.
+//! * `years` tells which years 지난해 and 올해 are, if the article has a date.
 
 mod cues;
 mod dates;
@@ -19,6 +20,7 @@ mod source;
 mod statistics;
 mod terms;
 mod units;
+mod years;
 
 use cues::{Cue, cue_after, cue_before};
 use dates::{Date, Part};
@@ -29,7 +31,8 @@ use parse::{Amount, Figure, Label, Reading, Sign};
 use serde::Serialize;
 use source::{Place, Source};
 use statistics::Statistic;
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use terms::{Term, Vocabulary, distinct, terms};
@@ -51,6 +54,8 @@ pub enum Reason {
     Direction,
     /// The sentence names a year and no excerpt does.
     NoYear,
+    /// The value belongs to another year than the 지난해 or 올해 of the sentence.
+    OtherYear,
 }
 
 /// A figure that the excerpts do not hold.
@@ -62,6 +67,15 @@ pub struct Unsupported {
     /// The words between the offsets.
     pub text: String,
     pub reason: Reason,
+    /// The year that the sentence means, 2025년, when the value belongs to another one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub year: Option<String>,
+    /// The year or the years that the excerpts give the value: 2024년.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found: Option<String>,
+    /// The calculation that leads to the value of the other year.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
 }
 
 /// A figure that follows from the excerpts in one step.
@@ -83,16 +97,22 @@ pub struct NumberCheck {
     pub calculated: Vec<Calculated>,
 }
 
+/// The year from which 지난해 and 올해 count, if the text starts with a calendar date.
+pub fn article_year(date: &str) -> Option<u32> {
+    years::article_year(date)
+}
+
 /// Compare the figures of a sentence with all excerpts together. Speech sources and content
-/// sources need a call each: a transcript holds every figure that the speaker said.
-pub fn unsupported_numbers(sentence: &str, excerpts: &[String]) -> NumberCheck {
+/// sources need a call each: a transcript holds every figure that the speaker said. Without the
+/// date of the article nothing is said about the years of 지난해 and 올해.
+pub fn unsupported_numbers(sentence: &str, excerpts: &[String], article_date: Option<&str>) -> NumberCheck {
     let sources = source::read_all(excerpts);
     if sources.is_empty() {
         return NumberCheck::default();
     }
     let text = parse::fold(sentence);
     let figures = parse::read(&text);
-    let page = Comparison::new(&text, &figures, &sources);
+    let page = Comparison::new(&text, &figures, &sources, article_date.and_then(article_year));
     let mut check = NumberCheck::default();
     let mut other_year = false;
     let mut last_date: Option<usize> = None;
@@ -111,6 +131,15 @@ pub fn unsupported_numbers(sentence: &str, excerpts: &[String]) -> NumberCheck {
             Answer::Calculated(how) => {
                 check.calculated.push(Calculated { start, end, text: words(start, end), how })
             }
+            Answer::OtherYear { meant, found, how } => check.unsupported.push(Unsupported {
+                start,
+                end,
+                text: words(start, end),
+                reason: Reason::OtherYear,
+                year: Some(format!("{meant}년")),
+                found: Some(found),
+                how,
+            }),
             Answer::Unsupported(reason) => {
                 // The parts of one date make one note.
                 let joined = figure.date().is_some()
@@ -119,7 +148,15 @@ pub fn unsupported_numbers(sentence: &str, excerpts: &[String]) -> NumberCheck {
                     Some(note) if joined && note.reason == reason => {
                         (note.end, note.text) = (end, words(note.start, end));
                     }
-                    _ => check.unsupported.push(Unsupported { start, end, text: words(start, end), reason }),
+                    _ => check.unsupported.push(Unsupported {
+                        start,
+                        end,
+                        text: words(start, end),
+                        reason,
+                        year: None,
+                        found: None,
+                        how: None,
+                    }),
                 }
                 last_date = figure.date().map(|_| range.end);
                 other_year |= figure.date().is_some_and(|(_, part)| part == Part::Year);
@@ -143,6 +180,12 @@ enum Answer {
     Held,
     Calculated(String),
     Unsupported(Reason),
+    /// The excerpts hold the figure for another year than the one that the sentence means.
+    OtherYear {
+        meant: u32,
+        found: String,
+        how: Option<String>,
+    },
 }
 
 struct Comparison<'a> {
@@ -159,10 +202,23 @@ struct Comparison<'a> {
     relative: [OnceLock<bool>; 3],
     /// The pairs of figures in 48억 원에서 61억 원으로.
     routes: Vec<(usize, usize)>,
+    article_year: Option<u32>,
+    /// The names of the excerpts, once a sentence with 지난해 asks, and the words looked up.
+    names: OnceLock<HashSet<String>>,
+    known: RefCell<HashMap<String, bool>>,
+    /// Whether an excerpt counts years that do not start in January.
+    school_years: OnceLock<bool>,
+    /// The tables by excerpt and header line, and whether their years are those of reports.
+    report_tables: RefCell<HashMap<(usize, usize), bool>>,
 }
 
 impl<'a> Comparison<'a> {
-    fn new(text: &'a str, figures: &'a [Figure], sources: &'a [Rc<Source>]) -> Self {
+    fn new(
+        text: &'a str,
+        figures: &'a [Figure],
+        sources: &'a [Rc<Source>],
+        article_year: Option<u32>,
+    ) -> Self {
         let places = source::places(text, figures);
         let nouns = figures.iter().filter_map(|figure| {
             let tail = &text[figure.range.end..];
@@ -213,6 +269,11 @@ impl<'a> Comparison<'a> {
             dates,
             relative: Default::default(),
             routes,
+            article_year,
+            names: OnceLock::new(),
+            known: RefCell::default(),
+            school_years: OnceLock::new(),
+            report_tables: RefCell::default(),
         }
     }
 
@@ -283,6 +344,9 @@ impl<'a> Comparison<'a> {
             _ => {}
         }
         if let Some(how) = shown {
+            if let Some(answer) = self.other_year(place, figure, amount, &hits) {
+                return answer;
+            }
             return match how {
                 _ if self.names_another_item(place, figure, cue, &hits, &others) => {
                     Answer::Unsupported(Reason::OtherItem)
@@ -296,11 +360,8 @@ impl<'a> Comparison<'a> {
                 None => Answer::Held,
             };
         }
-        let goal = self.goal(place, figure, amount);
-        match goal.derive() {
-            Step::Found(how) => return Answer::Calculated(how),
-            Step::Unsure => return Answer::Held,
-            Step::None => {}
+        if let Some(answer) = self.calculate(place, figure, amount) {
+            return answer;
         }
         if held || self.is_unsure(figure, amount) {
             return Answer::Held;
@@ -317,6 +378,160 @@ impl<'a> Comparison<'a> {
             (_, true) => Reason::Direction,
             _ => Reason::Missing,
         })
+    }
+
+    /// The answer for a value that belongs to another year than the sentence means at every place.
+    fn other_year(&self, place: usize, figure: &Figure, amount: &Amount, hits: &[&Term]) -> Option<Answer> {
+        let meant = self.meant_year(place, amount)?;
+        let years: BTreeSet<u32> = hits.iter().map(|hit| self.year_of(hit, meant)).collect::<Option<_>>()?;
+        let tail = &self.text[figure.range.end..];
+        let own = |term: &&Term| {
+            term.base && amount.unit.fits(term.amount.unit) && self.calendar(term) == Some(meant)
+        };
+        // A text of 2026 can tell of 2025 without a word about it. So a later year counts only
+        // beside a value of the year that is meant.
+        let alone = || years.iter().any(|year| *year > meant) && !self.terms.iter().any(|term| own(&term));
+        let reached =
+            |term: &Term| years::is_limit(tail, amount.value.abs(), term.amount.value.abs()) && own(&term);
+        if years.contains(&meant) || alone() || self.terms.iter().any(reached) {
+            return None;
+        }
+        let found = match years.len() {
+            1..=3 => years.iter().map(|year| format!("{year}년")).collect::<Vec<_>>().join("·"),
+            many => format!("{}년 등 {many}개 연도", years.first()?),
+        };
+        Some(Answer::OtherYear { meant, found, how: None })
+    }
+
+    /// One step of arithmetic with the excerpts. The values must be of the year that the
+    /// sentence means, if the date of the article tells it.
+    fn calculate(&self, place: usize, figure: &Figure, amount: &Amount) -> Option<Answer> {
+        let goal = self.goal(place, figure, amount);
+        let found = match goal.derive() {
+            Step::Unsure => return Some(Answer::Held),
+            Step::Found(how) => Some(how),
+            Step::None => None,
+        };
+        let Some(year) = self.meant_year(place, amount) else { return found.map(Answer::Calculated) };
+        // A change is one of its later year.
+        let years = |how: &str| -> BTreeSet<u32> {
+            let years = re!(r"(?:19|20)\d\d(?=년)").match_all(how);
+            years.iter().filter_map(|year| year.all().parse().ok()).collect()
+        };
+        let last = |how: &str| years(how).last().copied();
+        let is_own = |last: u32| {
+            let beside = |term: &&Term| term.base && term.year() == Some(&format!("{last}년"));
+            self.terms.iter().filter(beside).all(|term| self.year_of(term, year).is_some())
+        };
+        // 2019년 ~ 2026년 is a length of time and no value of a year.
+        let another =
+            |how: &String| !how.contains(" ~ ") && last(how).is_some_and(|last| last != year && is_own(last));
+        if found.as_ref().is_some_and(|how| !another(how)) {
+            return found.map(Answer::Calculated);
+        }
+        // Without a year the change of the last one is taken. The year that is meant has its own.
+        let until = format!("{year}년");
+        let known = self.terms.iter().filter(|term| term.year().is_none_or(|year| year <= &until[..]));
+        let known: Vec<Term> = known.cloned().collect();
+        // Among several years a difference over two of them is mostly chance.
+        let is_near = |how: &str| {
+            let years = years(how);
+            years.iter().zip(years.iter().skip(1)).all(|(a, b)| b - a == 1)
+        };
+        match (Goal { terms: &known, ..goal }).derive() {
+            Step::Found(how) if last(&how) == Some(year) => {
+                let first = found.filter(|_| !is_near(&how));
+                Some(Answer::Calculated(first.unwrap_or(how)))
+            }
+            Step::Unsure if found.is_some() => Some(Answer::Held),
+            _ => found.map(|how| Answer::OtherYear {
+                meant: year,
+                found: last(&how).map_or(String::new(), |last| format!("{last}년")),
+                how: Some(how),
+            }),
+        }
+    }
+
+    /// The year that 지난해 or 올해 means for a figure.
+    fn meant_year(&self, place: usize, amount: &Amount) -> Option<u32> {
+        let article = self.article_year?;
+        let year = years::meant_year(self.text, self.figures, place, article, &|word| self.is_name(word))?;
+        // An article of this year uses the last figures there are: 올해 대책은 41만 명을 겨냥한다.
+        // So they are wrong only if the excerpts have some of this year.
+        let share = matches!(amount.unit, Unit::Percent | Unit::Point | Unit::Times);
+        let of_the_year = |term: &Term| {
+            term.base && (share || amount.unit.fits(term.amount.unit)) && self.calendar(term) == Some(year)
+        };
+        (year < article || self.terms.iter().any(of_the_year)).then_some(year)
+    }
+
+    /// Whether a word of the sentence names an amount of the excerpts or stands in a title.
+    fn is_name(&self, word: &str) -> bool {
+        if let Some(known) = self.known.borrow().get(word) {
+            return *known;
+        }
+        let names = self.names.get_or_init(|| {
+            let places = self.sources.iter().flat_map(|source| &source.places);
+            let names = places.flat_map(|place| place.names.iter().chain(&place.after)).cloned();
+            names.chain(self.sources.iter().flat_map(|source| source::title_words(source))).collect()
+        });
+        // 쌀 is too short for a name.
+        let short = |text: &str| {
+            let mut found = text.match_indices(word);
+            found.any(|(at, _)| !text[..at].ends_with(|c: char| c.is_alphabetic()))
+        };
+        let known = if word.chars().count() > 1 {
+            names.iter().any(|name| years::is_like(name, word))
+        } else {
+            self.sources.iter().any(|source| short(&source.text))
+        };
+        self.known.borrow_mut().insert(word.to_owned(), known);
+        known
+    }
+
+    /// The calendar year of an amount of the excerpts, if the year beside it surely is its own.
+    /// `meant` is the year that the sentence means.
+    fn year_of(&self, term: &Term, meant: u32) -> Option<u32> {
+        // A report or a count of 1 January 2026 can tell of 2025, and none can tell of 2027.
+        self.calendar(term).filter(|year| *year <= meant || !self.is_report(term, *year))
+    }
+
+    /// The year beside an amount.
+    fn calendar(&self, term: &Term) -> Option<u32> {
+        *term.calendar.get_or_init(|| {
+            let school = || self.sources.iter().any(|source| years::has_school_years(&source.text));
+            if *self.school_years.get_or_init(school) {
+                return None;
+            }
+            let year = term.year().or_else(|| term.year_right_before());
+            let year = year.and_then(|year| year.trim_end_matches('년').parse().ok());
+            if term.place.table.is_some() {
+                return year;
+            }
+            let source = &self.sources[term.source];
+            let year = year.or_else(|| years::whole_year(before(&source.text, term.start, NEAR)))?;
+            (!years::is_told_apart(self.words_after_year(term, year))).then_some(year)
+        })
+    }
+
+    /// Whether the year beside an amount can be the one of a report or of a count on a day.
+    fn is_report(&self, term: &Term, year: u32) -> bool {
+        if term.place.names.iter().any(|name| re!(r"^\d+일$").test(name)) {
+            return true;
+        }
+        let Some(header) = term.place.table else {
+            return years::is_report(self.words_after_year(term, year));
+        };
+        let mut reports = self.report_tables.borrow_mut();
+        *reports.entry((term.source, header)).or_insert_with(|| {
+            let text = &self.sources[term.source].text;
+            text.split('\n').nth(header).is_some_and(years::dates_reports)
+        })
+    }
+
+    fn words_after_year(&self, term: &Term, year: u32) -> &str {
+        let source = &self.sources[term.source];
+        years::words_after_year(&source.text, &source.figures[..term.figure], term.start, year)
     }
 
     fn goal<'g>(&'g self, place: usize, figure: &Figure, amount: &'g Amount) -> Goal<'g> {

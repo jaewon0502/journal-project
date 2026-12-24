@@ -52,6 +52,16 @@ test('every place of every call is listed, and each needs an item', () => {
   assert.ok(!compare([pair], [allowed, {item: 4, module: 'finder', path: 'result.**.note', reason: '안내'}]).passes);
 });
 
+test('an entry with a text counts only where the answer of Rust holds it', () => {
+  const answer = (...reasons) => ({result: {rows: [{matches: reasons.map(reason => ({reason}))}]}});
+  const entry = {item: 5, module: 'factcheck-engine', path: 'result.rows.*.matches.*', says: '(자료에는 ', reason: '이름'};
+  const pair = (js, rust) => [[{...row, ...answer(...js)}, answer(...rust)]];
+  assert.ok(compare(pair([], ['함께 나온 표현 · 서울(자료에는 서울특별시)']), [entry]).passes);
+  assert.ok(!compare(pair([], ['함께 나온 표현 · 예산']), [entry]).passes);
+  assert.ok(!compare(pair(['함께 나온 표현 · 서울(자료에는 서울특별시)'], []), [entry]).passes);
+  assert.ok(!compare(pair([], []), [{...entry, says: ' '}]).passes);
+});
+
 test('an entry with a condition counts only where the other place differs in the same call', () => {
   const answer = (text, status) => ({result: {rows: [{text, status}]}});
   const cut = [{...row, ...answer('가. 나.', 'fact')}, answer('가.', 'pending')], lost = [{...row, ...answer('가.', 'fact')}, answer('가.', 'pending')];

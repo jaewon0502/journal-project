@@ -9,7 +9,7 @@ const broken = text => [...text.matchAll(/xn--[^.:/\\?#@"\s]*/giu)].some(([label
 // The url crate also writes three addresses differently that are not web addresses: a space before
 // ? or # in mailto:a ?b, .. or an empty first folder in file:////a/../b, and a first \ in \a that
 // belongs to a page at custom://. No source can have them.
-const offWeb = text => /"\s*(?!https?:)[a-z]+:(?!\/)[^"?#]* [?#]/iu.test(text) || /"\s*file:(?:[^"?#]*\.\.|\/\/[^"?#/]*\/\/)/iu.test(text)
+const offWeb = text => /"\s*(?!https?:)[a-z]+:(?!\/)[^"?#]* [?#]/iu.test(text) || /"\s*file:(?:[^"?#]*\.\.|\/\/[^"?#/]*(?:\/|\\\\){2})/iu.test(text)
   || /"args":\["\s*\\\\[^"]*","\s*custom:/iu.test(text);
 const left = {host: 0, offWeb: 0};
 const call = (module, fn, ...args) => {

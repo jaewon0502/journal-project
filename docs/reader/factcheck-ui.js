@@ -602,13 +602,17 @@
   // verdict: nothing is stored, and no option or tick depends on it.
   const numberReasons = {
     missing: '선택한 발췌에서 찾지 못한 수치', direction: '발췌와 부호나 증감 방향이 다른 수치', 'other-item': '다른 항목·연도 옆에 있는 수치',
-    unit: '발췌에 다른 단위로 적힌 수치', label: '발췌에 다르게 적힌 번호', 'no-year': '발췌에 적혀 있지 않은 연도'
+    unit: '발췌에 다른 단위로 적힌 수치', label: '발췌에 다르게 적힌 번호', 'no-year': '발췌에 적혀 있지 않은 연도',
+    'other-year': '발췌의 다른 해 값과 맞는 수치'
   };
   const checkedNumbers = new Map();
+  // 지난해 and 올해 count from this year. The timed studies and the blind review have no date.
+  const articleYear = () => asksViews() ? engine.articleYear(byId('article-date').value) : null;
   function numberCheck(row, ids) {
     const excerpts = sources.filter(source => ids.includes(source.id)).map(source => source.excerpt);
-    const key = JSON.stringify([row.text, excerpts]);
-    if (!checkedNumbers.has(key)) checkedNumbers.set(key, engine.numberCheck(row.text, excerpts));
+    const year = articleYear();
+    const key = JSON.stringify([row.text, excerpts, year]);
+    if (!checkedNumbers.has(key)) checkedNumbers.set(key, engine.numberCheck(row.text, excerpts, year ? byId('article-date').value : undefined));
     return checkedNumbers.get(key);
   }
   const numberAdvice = '이것만으로 틀렸다고 할 수는 없습니다. 같은 항목의 수치와 증감 방향을 원자료에서 확인하세요.';
@@ -622,9 +626,13 @@
   function numberLines(row, ids, role, place) {
     if (measured) return [];
     const {unsupported, calculated} = numberCheck(row, ids);
+    // Both years, so that the editor finds the value in the excerpt. The copy without the article
+    // leaves out the years and the calculation, which ends with the figure.
+    const words = place || (({text, year, found}) => text + (year ? '(문장은 ' + year + ', 발췌는 ' + found + ')' : ''));
     const missing = Object.entries(numberReasons).flatMap(([reason, name]) => {
-      const found = new Set(unsupported.filter(entry => entry.reason === reason).map(place || (entry => entry.text)));
-      return found.size ? [name + ' · ' + [...found].join(', ')] : [];
+      const entries = unsupported.filter(entry => entry.reason === reason), found = new Set(entries.map(words));
+      const steps = new Set(place ? [] : entries.filter(entry => entry.how).map(entry => '발췌로 계산한 ' + entry.found + ' 값 · ' + entry.how));
+      return found.size ? [name + ' · ' + [...found].join(', '), ...steps] : [];
     });
     const named = lines => lines.map(line => role ? role + ' · ' + line : line);
     return [...named(missing), ...(missing.length ? [numberAdvice] : []),
@@ -718,7 +726,7 @@
   function priorNote(row, draft) {
     let note = row.reviewNote || (row.receipt ? '같은 원문과 원자료로 기록한 기존 판단입니다. 변경하려면 새로 확인해 기록하세요.' : '');
     if (draft?.afterEdit) note = draft.sourceLink
-      ? '추가하거나 고친 자료로 발언 자료와 내용 자료가 같은 문서임이 드러나 이전 판단을 초안으로 옮겼습니다. 독립된 원자료로 내용을 확인한 뒤 다시 기록하세요.'
+      ? '추가하거나 고친 자료로 원발언과 내용 근거가 같은 문서임이 드러나 이전 판단을 초안으로 옮겼습니다. 독립된 원자료로 내용을 확인한 뒤 다시 기록하세요.'
       : draft.sourceEdit
       ? '인용한 원자료를 수정해 이전 판단을 초안으로 옮겼습니다. 수정한 자료를 다시 대조한 뒤 기록하세요.'
       : draft.formerText && joined(draft.formerText) === joined(row.text)
@@ -1043,9 +1051,12 @@
     }
     return runs.map(run => run.length > 2 ? run[0] + '~' + run.at(-1) : run.join(', ')).join(', ') + '번';
   }
-  // The notes on figures of a recorded verdict, worked out once. A row lives as long as its report.
-  const noteLines = new WeakMap();
+  // The notes on figures of a recorded verdict, worked out once for a year of the article. A row
+  // lives as long as its report.
+  let noteLines = new WeakMap(), countedYear = null;
   function recordedNotes(row) {
+    const year = articleYear();
+    if (countedYear !== year) [countedYear, noteLines] = [year, new WeakMap()];
     if (!noteLines.has(row)) noteLines.set(row, row.receipt ? numberNotes(row, row.receipt).flat() : []);
     return noteLines.get(row);
   }
@@ -1743,7 +1754,10 @@
   });
   byId('article-date').addEventListener('input', () => {
     dirty = true;
-    if (result) showSummary();
+    if (!result) return;
+    if (countedYear === articleYear()) return showSummary();
+    showNumberNotes();
+    showReport();
   });
   byId('new-work').addEventListener('click', () => {
     if (!canReplace()) return;
@@ -1826,7 +1840,7 @@
       const marked = rubric.evaluate(result, sources, articleAssessment).saved?.sourcesChanged?.length;
       message('source-status', ['원자료를 저장했습니다.', wasLoose && '자료의 풀어진 한글 자모를 합쳤습니다.',
         cited.length && '이 자료를 인용한 판단 ' + cited.length + '개를 다시 확인할 초안으로 옮겼습니다.',
-        linked && '발언 자료와 내용 자료가 같은 문서로 드러난 판단 ' + linked + '개를 다시 확인할 초안으로 옮겼습니다.',
+        linked && '원발언과 내용 근거가 같은 문서로 드러난 판단 ' + linked + '개를 다시 확인할 초안으로 옮겼습니다.',
         !moved.length && '문장 검토에서 연결할 수 있습니다.',
         markCount().length && '자료가 추가되거나 바뀌어 다시 볼 판단은 ' + result.sourcesChangedCount + '개입니다.',
         marked && '다시 볼 기사 평가는 ' + marked + '개입니다.',
@@ -2195,6 +2209,22 @@
     if (passage.annualCounts) card.append(annualCountSource(passage.annualCounts));
     return card;
   }
+  // An editor who asked for 서울 sees why a line about 서울특별시 is here.
+  function nameNotices(passages) {
+    const names = new Map();
+    for (const {asked, found} of passages.flatMap(passage => passage.names || []))
+      names.set(asked, (names.get(asked) || new Set()).add(found));
+    return [...names].map(([asked, forms]) => {
+      const found = [...forms];
+      return '‘' + asked + '’' + particle(asked, '을', '를') + ' ' + found.map(form => '‘' + form + '’').join(', ') +
+        particle(found.at(-1), '으로', '로') + '도 찾았습니다.';
+    });
+  }
+  // The particle for the last syllable. 로 also follows ㄹ, and the names of the letters in LH and KDI end in a vowel.
+  function particle(word, closed, open) {
+    const end = (word.charCodeAt(word.length - 1) - 0xAC00) % 28;
+    return end > 0 && !(end === 8 && open === '로') ? closed : open;
+  }
   function findPassages(keepPublisherTag = false) {
     const typed = ['document-text', 'document-query', 'search-context', 'source-phrase'].map(id => byId(id).value);
     const [text, typedQuery, typedContext, phrase] = typed.map(joined);
@@ -2235,6 +2265,7 @@
     } else if (!lookup.gap && !lookup.transcript) {
       notices.push(passages.length ? '확인할 원문 후보 ' + passages.length + '개' : '해당 표현을 찾지 못했습니다. 다른 표현이나 원문의 표와 주석을 확인하세요.');
     }
+    notices.push(...nameNotices(passages));
     if (lookup.phraseLabelOmitted) notices.push('분리 표기된 발행처·독자층은 원자료 검색어에서 제외했습니다.');
     if (lookup.phraseLabelIncluded) notices.push('분리 표기된 발행처·독자층까지 포함해 검색했습니다.');
     if (lookup.phraseSearch === 'matched') notices.push('입력한 원자료 표현의 후보를 먼저, 기사 주장으로만 찾은 후보를 이어서 표시합니다. 시점·수치·부정 표현을 원문에서 대조하세요.');

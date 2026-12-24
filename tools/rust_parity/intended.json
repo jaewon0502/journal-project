@@ -169,5 +169,12 @@
 {"item": "pdf_search", "module": "finder", "fn": "find", "path": "result.*.context.**", "reason": "A word that a table spreads over its column (호    주) is indexed joined too, and the names under item readers are no comparison. So other rows match and come first."},
 {"item": "pdf_search", "module": "finder", "fn": "withSourcePhrase", "path": "result.passages.**", "reason": "A word that a table spreads over its column (호    주) is indexed joined too, and the names under item readers are no comparison. So other rows match and come first."},
 {"item": "pdf_search", "module": "search", "fn": "search", "path": "result.passages.**", "reason": "The rows of the finder and of item readers."},
-{"item": "pdf_search", "module": "search", "fn": "search", "path": "result.notice", "reason": "The accepted labour PDF in the text of another reader says why the counts are missing. The note on blanked quotations goes (item readers)."}
+{"item": "pdf_search", "module": "search", "fn": "search", "path": "result.notice", "reason": "The accepted labour PDF in the text of another reader says why the counts are missing. The note on blanked quotations goes (item readers)."},
+{"item": "names", "module": "finder", "fn": "find", "path": "result.*.names", "reason": "서울 and 서울특별시 are one name for the finder and the suggestions (journal-source/src/names.rs)."},
+{"item": "names", "module": "factcheck-engine", "path": "result.rows.*.sourceMatches.*.reason", "reason": "서울 and 서울특별시 are one name for the finder and the suggestions (journal-source/src/names.rs)."},
+{"item": "names", "module": "workspace-snapshot", "path": "result.rows.*.sourceMatches.*.reason", "reason": "서울 and 서울특별시 are one name for the finder and the suggestions (journal-source/src/names.rs)."},
+{"item": "names", "module": "factcheck-engine", "path": "result.rows.*.sourceMatches.*", "says": "(자료에는 ", "reason": "A source that has another form of a name in the sentence is a new suggestion, and its reason names both forms."},
+{"item": "names", "module": "factcheck-engine", "path": "result.rows.*.sourceIds.*", "needs": "result.rows.*.sourceMatches.*", "reason": "The new suggestion is chosen like every other one."},
+{"item": "names", "module": "workspace-snapshot", "path": "result.rows.*.sourceMatches.*", "says": "(자료에는 ", "reason": "A source that has another form of a name in the sentence is a new suggestion, and its reason names both forms."},
+{"item": "names", "module": "workspace-snapshot", "path": "result.rows.*.sourceIds.*", "needs": "result.rows.*.sourceMatches.*", "reason": "The new suggestion is chosen like every other one."}
 ]

@@ -131,7 +131,7 @@ test('표시가 붙은 이유가 된 자료를 가려 준다', () => {
   assert.deepEqual(open([roll, {...plan, version: '4월 확정본'}, table], later), {cited: ['roll'], uncited: ['plan', 'table'], added: []});
 });
 
-test('더한 자료로 발언 자료와 내용 자료가 한 문서임이 드러나면 판단을 푼다', () => {
+test('더한 자료로 원발언과 내용 근거가 한 문서임이 드러나면 판단을 푼다', () => {
   const said = '회장은 “참여자는 50명이다.”라고 말했다.';
   const speech = {id: 'speech', url: 'https://club.example/minutes', version: '확정본', locator: '4쪽', excerpt: '회장: 참여자는 50명이다.'};
   const list = {id: 'list', url: 'https://club.example/list', version: '확정본', locator: '5쪽', excerpt: '참여자 50명'};
@@ -139,7 +139,7 @@ test('더한 자료로 발언 자료와 내용 자료가 한 문서임이 드러
   const receipt = recorded(said, [speech, list], {status: 'attribution', sourceIds: ['speech'], reason: '대조했다.', acknowledged: true, contentStatus: 'supported', contentChecked: true, contentReason: '명부와 같다.', contentSourceIds: ['list']});
   const [row] = report(said, [speech, list, link], [receipt]).rows;
   assert.deepEqual([row.status, row.receipt, row.priorDecision, row.sourcesChanged], ['pending', null, null, undefined]);
-  assert.match(row.reviewNote, /같은 문서임이 드러났습니다/);
+  assert.match(row.reviewNote, /원발언과 내용 근거가 같은 문서임이 드러났습니다/);
   // An altered record gets no such note.
   const [altered] = report(said, [speech, list, link], [{...receipt, reason: '다르다.'}]).rows;
   assert.deepEqual([altered.status, altered.reviewNote], ['pending', '기록의 문구·근거·판단을 대조할 수 없습니다. 다시 확인하세요.']);

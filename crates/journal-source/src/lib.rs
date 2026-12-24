@@ -14,6 +14,7 @@ pub mod finder;
 pub mod fiscal;
 pub mod fiscal_table;
 pub mod js;
+pub mod names;
 pub mod period;
 pub mod search;
 pub mod source;

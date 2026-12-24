@@ -92,6 +92,7 @@ mod tests {
         industry_context: "",
         passage_filter: None,
         require_any_term: None,
+        names_in: &[],
     };
 
     /// The first hit and its context, by paragraph.

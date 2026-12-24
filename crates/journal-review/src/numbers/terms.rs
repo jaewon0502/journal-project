@@ -8,6 +8,7 @@ use journal_source::re;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 /// The names of a sentence. A set of them is a number with a bit for each.
 pub(super) struct Vocabulary {
@@ -48,6 +49,7 @@ impl Vocabulary {
 }
 
 /// An amount of the excerpts.
+#[derive(Clone)]
 pub(super) struct Term<'s> {
     pub amount: &'s Amount,
     pub place: &'s Place,
@@ -67,6 +69,8 @@ pub(super) struct Term<'s> {
     pub dated: bool,
     pub end: usize,
     pub start: usize,
+    /// The calendar year beside it, once a sentence with 지난해 asks.
+    pub calendar: OnceLock<Option<u32>>,
 }
 
 pub(super) fn terms<'s>(sources: &'s [Rc<Source>], vocabulary: &Vocabulary) -> Vec<Term<'s>> {
@@ -97,6 +101,7 @@ pub(super) fn terms<'s>(sources: &'s [Rc<Source>], vocabulary: &Vocabulary) -> V
                 total,
                 start: found.range.start,
                 end: found.range.end,
+                calendar: OnceLock::new(),
             }));
         }
     }
@@ -142,6 +147,14 @@ impl Term<'_> {
         let mut years = near.iter().filter(|name| re!(r"^(?:19|20)\d\d년$").test(name));
         let year = years.next()?;
         years.all(|other| other == year).then_some(year)
+    }
+    /// The year that stands right before an amount in a text. The date of a title before it,
+    /// (2026년 2월 발표), is another matter.
+    pub fn year_right_before(&self) -> Option<&str> {
+        let Place { names, own, table, .. } = self.place;
+        // The year of an earlier amount is no word of this one.
+        let last = names.last().filter(|_| table.is_none() && *own > 0)?;
+        re!(r"^(?:19|20)\d\d년$").test(last).then_some(last)
     }
 }
 

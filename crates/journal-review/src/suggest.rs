@@ -8,7 +8,7 @@ use crate::json::compare;
 use crate::period::Period;
 use crate::phase::{Phase, agreement, budget_phase, claim_phase, revision_phase};
 use crate::source::Source;
-use crate::terms::{Terms, has_digit, terms};
+use crate::terms::{Terms, Wanted, has_digit, terms};
 use crate::triage::reports_speech;
 use budget::BudgetQuestion;
 pub(crate) use index::Index;
@@ -110,22 +110,26 @@ fn suggest_rate(ask: &fiscal_table::RateQuestion, index: &Index) -> Suggestion {
     Suggestion { candidates, caution: bases.contains(&String::new()).then(|| no_basis.to_owned()) }
 }
 
-/// The first few words, as a list.
-fn listed(words: &[&str]) -> String {
-    words.iter().take(4).copied().collect::<Vec<_>>().join(", ")
+/// The first few words, as a list. A name that the source prints in another form has both.
+fn listed(words: &[&Wanted], source: &Terms) -> String {
+    let shown = |wanted: &&Wanted| match wanted.name.zip(source.other_form(wanted)) {
+        Some((name, found)) => format!("{}(자료에는 {found})", name.form),
+        None => wanted.word.to_owned(),
+    };
+    words.iter().take(4).map(shown).collect::<Vec<_>>().join(", ")
 }
 
 /// What a passage says, for comparing it with each source.
 struct Claim<'c> {
     text: &'c str,
-    words: &'c Terms,
+    words: Vec<Wanted<'c>>,
     phase: Option<Phase>,
     revision: Option<Phase>,
     budget: Option<Phase>,
     /// `None` when the passage names an interval.
     period: Option<Period>,
     /// The word that the passage names in each title slot of the index.
-    title_words: Vec<Option<&'c String>>,
+    title_words: Vec<Option<Wanted<'c>>>,
     /// The longer quotations of a passage that reports speech.
     quotes: Vec<&'c str>,
     question: Option<BudgetQuestion<'c>>,
@@ -137,7 +141,7 @@ impl<'c> Claim<'c> {
         let quotes = quoted.iter().filter_map(|m| m.get(1).or(m.get(2))).filter(|quote| length(quote) >= 6);
         Self {
             text,
-            words,
+            words: words.wanted(),
             phase: claim_phase(text),
             revision: revision_phase(text),
             budget: budget_phase(text),
@@ -155,9 +159,8 @@ impl<'c> Claim<'c> {
             |word: &&str| re!(r"\p{L}").test(word) && !re!(r"^\d").test(word) && !says_when_or_which(word);
         let exact = source.excerpt.contains(self.text)
             || (length(&source.excerpt) >= 6 && self.text.contains(source.excerpt.as_str()));
-        let words = self.words.ordered.iter().map(String::as_str);
-        let common: Vec<&str> = words.filter(|word| candidate.words.has(word)).collect();
-        if !exact && !common.iter().any(telling) {
+        let common = self.common(candidate);
+        if !exact && !common.iter().any(|wanted| telling(&wanted.word)) {
             return None;
         }
         let mut found = Match {
@@ -165,7 +168,7 @@ impl<'c> Claim<'c> {
             reason: if exact {
                 "입력 문장과 같은 구절".to_owned()
             } else {
-                format!("함께 나온 표현 · {}", listed(&common))
+                format!("함께 나온 표현 · {}", listed(&common, &candidate.words))
             },
             score: self.score(candidate, &common, exact),
             conflict: self.conflicts(candidate),
@@ -176,21 +179,40 @@ impl<'c> Claim<'c> {
         let passages = ask.passages(candidate);
         found.fit = if passages.is_empty() { BudgetFit::SameSubject } else { BudgetFit::Passage };
         if found.fit == BudgetFit::Passage {
-            let in_passage = |word: &&str| passages.iter().any(|passage| passage.words.has(word));
+            let in_passage = |wanted: &&Wanted| passages.iter().any(|passage| passage.words.finds(wanted));
             let common: Vec<_> = common.into_iter().filter(in_passage).collect();
             found.reason = format!("예산 단계 · {}", fiscal::label(ask.stage));
             if !common.is_empty() {
-                found.reason += &format!(" / 해당 구절과 겹친 표현 · {}", listed(&common));
+                found.reason += &format!(" / 해당 구절과 겹친 표현 · {}", listed(&common, &candidate.words));
             }
         }
         Some(found)
     }
 
-    fn score(&self, candidate: &IndexedSource, common: &[&str], exact: bool) -> f64 {
+    /// The words that the source has too, or names in another form.
+    fn common(&self, candidate: &IndexedSource) -> Vec<&Wanted<'c>> {
+        let (own, others): (Vec<_>, Vec<_>) =
+            self.words.iter().enumerate().partition(|(_, wanted)| candidate.words.has(wanted.word));
+        let mut common = own;
+        // 과학기술정보통신부(과기정통부) in a passage names one institution, which counts once.
+        for (place, wanted) in others {
+            let is_new = || !common.iter().any(|(_, known)| known.is_same(wanted));
+            if candidate.words.other_form(wanted).is_some() && is_new() {
+                common.push((place, wanted));
+            }
+        }
+        common.sort_by_key(|(place, _)| *place);
+        common.into_iter().map(|(_, wanted)| wanted).collect()
+    }
+
+    fn score(&self, candidate: &IndexedSource, common: &[&Wanted], exact: bool) -> f64 {
         let IndexedSource { source, heading, .. } = candidate;
         // Absolute figure agreement is weak evidence. A conflicting figure can answer the same question.
-        let weight = |word: &&str| {
-            (if has_digit(word) { 0.5 } else { 1.0 }) + (if heading.has(word) { 0.75 } else { 0.0 })
+        let weight = |wanted: &&Wanted| {
+            let weight = (if has_digit(wanted.word) { 0.5 } else { 1.0 })
+                + (if heading.finds(wanted) { 0.75 } else { 0.0 });
+            // The same words as written come before another form of a name.
+            if candidate.words.has(wanted.word) { weight } else { weight * 0.9 }
         };
         let speech_record = re!(r"발언|속기|녹취|회의록|연설|회견|인터뷰|성명|입장문|답변서");
         let quoted_speech = self.quotes.iter().any(|quote| source.excerpt.contains(quote))
@@ -201,7 +223,7 @@ impl<'c> Claim<'c> {
             agreed += 3 * agreement(self.phase, candidate.phase);
             agreed += 2 * agreement(self.revision, candidate.revision);
         }
-        if several || common.iter().any(|word| heading.has(word)) {
+        if several || common.iter().any(|wanted| heading.finds(wanted)) {
             agreed += 3 * agreement(self.budget, candidate.budget);
         }
         common.iter().map(weight).sum::<f64>()
@@ -214,7 +236,7 @@ impl<'c> Claim<'c> {
         let mut named = candidate.title_slots.iter().filter_map(|slot| self.title_words[*slot]);
         let periods = self.period.as_ref().zip(candidate.period.as_ref());
         periods.is_some_and(|(own, other)| own.conflicts(other))
-            || named.any(|word| !candidate.words.has(word))
+            || named.any(|wanted| !candidate.words.finds(&wanted))
     }
 }
 
@@ -315,5 +337,102 @@ mod tests {
     #[test]
     fn a_figure_alone_is_not_a_shared_subject() {
         assert!(ids("참여자는 50명이다.", &[source("a", "", "50 기준")]).is_empty());
+    }
+
+    fn reasons(text: &str, sources: &[Source]) -> Vec<String> {
+        suggest(text, &Index::new(sources)).candidates.into_iter().map(|m| m.reason).collect()
+    }
+
+    #[test]
+    fn a_reason_shows_both_forms_of_a_name() {
+        let sources = [source("a", "고령자 통계", "서울특별시 고령인구 비율 19.4%")];
+        let shown = "함께 나온 표현 · 서울(자료에는 서울특별시), 고령인구, 비율, 19.4%";
+        assert_eq!(reasons("서울의 고령인구 비율은 19.4%다.", &sources), [shown]);
+        let sources = [source("a", "주택 통계", "LH 매입임대")];
+        assert_eq!(
+            reasons("한국토지주택공사가 매입임대를 늘렸다.", &sources),
+            ["함께 나온 표현 · 한국토지주택공사(자료에는 LH), 매입임대"]
+        );
+    }
+
+    #[test]
+    fn the_source_with_the_name_as_written_comes_first() {
+        let sources = [
+            source("a", "통계", "서울특별시 고령인구"),
+            source("b", "통계", "서울 고령인구"),
+            source("c", "통계", "부산 고령인구"),
+        ];
+        assert_eq!(ids("서울의 고령인구가 늘었다.", &sources), ["b", "a", "c"]);
+        assert_eq!(ids("서울특별시의 고령인구가 늘었다.", &sources), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_name_in_two_forms_counts_once() {
+        let sources = [
+            source("a", "통계", "과기정통부 조직"),
+            source("b", "통계", "기초연구 투자"),
+            source("c", "통계", "과학기술정보통신부 조직"),
+        ];
+        let found = reasons("과학기술정보통신부(과기정통부)가 기초연구를 늘렸다.", &sources);
+        // Sources with one common word each stand in the order of their ids.
+        assert_eq!(
+            found,
+            ["과기정통부", "기초연구", "과학기술정보통신부"].map(|word| format!("함께 나온 표현 · {word}"))
+        );
+        let one = [source("a", "통계", "서울 인구")];
+        assert_eq!(
+            reasons("서울특별시(서울시)가 답했다.", &one),
+            ["함께 나온 표현 · 서울특별시(자료에는 서울)"]
+        );
+        // The source has the second form itself.
+        let own = [source("a", "통계", "서울시 인구")];
+        assert_eq!(reasons("서울(서울시)의 인구가 늘었다.", &own), ["함께 나온 표현 · 서울시, 인구"]);
+        assert_eq!(reasons("서울시(서울)의 인구가 늘었다.", &own), ["함께 나온 표현 · 서울시, 인구"]);
+    }
+
+    #[test]
+    fn an_institution_of_others_is_not_suggested() {
+        let sources =
+            [source("a", "통계", "고용노동부 발표"), source("b", "통계", "중앙선거관리위원회 공고")];
+        assert_eq!(ids("노동부가 밝혔다.", &sources), ["a"]);
+        assert!(ids("미국 노동부가 밝혔다.", &sources).is_empty());
+        assert_eq!(ids("선관위가 밝혔다.", &sources), ["b"]);
+        assert!(ids("국민의힘 선관위가 밝혔다.", &sources).is_empty());
+    }
+
+    #[test]
+    fn a_name_in_two_words_is_shown_as_printed() {
+        let sources = [source("a", "통계", "개인정보 보호위원회 처분")];
+        assert_eq!(
+            reasons("개인정보위가 처분을 늘렸다.", &sources),
+            ["함께 나온 표현 · 개인정보위(자료에는 개인정보 보호위원회), 처분"]
+        );
+    }
+
+    #[test]
+    fn titles_with_other_forms_are_no_conflict() {
+        let sources = [
+            source("a", "부산광역시 도서관 이용자", "이용자 50명, 도서관 이용자는 늘었다"),
+            source("b", "서울특별시 도서관 이용자", "이용자"),
+        ];
+        assert_eq!(ids("서울 도서관 이용자는 50명이다.", &sources), ["b", "a"]);
+        // The other city has more words in common, and still comes last.
+        let sources = [
+            source("a", "부산 도서관 이용자", "이용자 50명, 대출 실적"),
+            source("b", "서울특별시 도서관 이용자", "휴관"),
+            source("c", "서울 도서관 이용자", "휴관"),
+        ];
+        assert_eq!(ids("서울 도서관 이용자는 50명, 대출 실적은 90권이다.", &sources), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn the_other_form_answers_a_budget_question() {
+        let sources = [source("a", "결산서", "2024년 보건복지부 돌봄 결산액 7억 원")];
+        let suggestion = suggest("2024년 복지부의 돌봄 결산액은 7억 원이다.", &Index::new(&sources));
+        assert_eq!(suggestion.caution, None);
+        assert_eq!(
+            suggestion.candidates[0].reason,
+            "예산 단계 · 결산·실제 집행액 / 해당 구절과 겹친 표현 · 2024년, 복지부(자료에는 보건복지부), 돌봄, 결산액"
+        );
     }
 }
