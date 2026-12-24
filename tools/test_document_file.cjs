@@ -620,3 +620,12 @@ test('article 태그가 없는 문서는 정식 본문 표지와 같은 구역�
   assert.throws(() => parse(title + body.replace('<h1>Research','<h1>Library')), /단일 기사/);
   assert.throws(() => parse(title + body + body), /단일 기사/);
 });
+
+test('검색 파일에 적힌 추출 도구를 알리고 기록이 없는 이전 파일도 그대로 읽는다', async t => {
+  const p = editor(t), made = JSON.parse(searchFile);
+  await p.upload('document-file', '검색.json', searchFile, /PDF 4쪽을 불러왔습니다\. 같은 원본/);
+  p.w.confirm = () => true;
+  made.pages[0] += '다른 추출본';
+  await p.upload('document-file', '새검색.json', JSON.stringify({...made, extractor:'journal-pdf 0.1.0'}),
+    /추출 도구는 journal-pdf 0\.1\.0입니다/);
+});

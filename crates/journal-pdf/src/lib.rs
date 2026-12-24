@@ -3,6 +3,11 @@
 //! Port of `tools/prepare_pdf_source.py`. The screen matches the file back to
 //! its PDF by SHA-256, so text and hash must come from the same bytes.
 
+mod damage;
+mod layout;
+
+pub use layout::layout_text;
+
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
@@ -16,6 +21,8 @@ pub enum Error {
     NoPoppler,
     Unreadable,
     NoText,
+    /// A page, counted from 1, that `layout_text` cannot read in full.
+    Page(usize, PageProblem),
     OutputExists(String),
     Io(io::Error),
 }
@@ -31,6 +38,9 @@ impl fmt::Display for Error {
             Self::NoText => {
                 f.write_str("추출할 텍스트가 없습니다. 스캔본은 텍스트가 포함된 PDF가 필요합니다.")
             }
+            Self::Page(number, problem) => {
+                write!(f, "{number}쪽에 {problem} 빠지거나 틀린 내용이 생길 수 있어 저장하지 않았습니다.")
+            }
             Self::OutputExists(path) => {
                 write!(f, "출력 파일이 이미 있습니다. 다른 경로를 지정하세요. {path}")
             }
@@ -40,6 +50,35 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageProblem {
+    /// A visible glyph has no Unicode value.
+    Unmapped,
+    /// A font could not be loaded.
+    Font,
+    /// Text runs in more than one direction, or vertically.
+    Direction,
+    /// Text lies outside the page, where no reader sees it.
+    Outside,
+    /// Most characters are drawn as shapes, without any text behind them.
+    Drawn,
+    /// Some of the content is broken or missing.
+    Incomplete,
+}
+
+impl fmt::Display for PageProblem {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unmapped => "문자로 바꿀 수 없는 글자가 있습니다.",
+            Self::Font => "읽을 수 없는 글꼴이 있습니다.",
+            Self::Direction => "방향이 다르거나 세로로 쓴 글자가 있습니다.",
+            Self::Outside => "쪽 밖으로 벗어나 보이지 않는 글자가 있습니다.",
+            Self::Drawn => "그림으로 그린 글자가 있습니다.",
+            Self::Incomplete => "손상되었거나 읽을 수 없는 부분이 있습니다.",
+        })
+    }
+}
 
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
@@ -54,16 +93,20 @@ struct Source<'a> {
     format: &'static str,
     pdf_name: &'a str,
     pdf_sha256: String,
+    /// Readers place lines and columns differently, so a saved place needs its reader.
+    extractor: &'a str,
     pages: Vec<&'a str>,
 }
 
 /// Write the page texts of `pdf` to `output` and return the page count.
 ///
 /// `extract` receives the PDF bytes and returns its text with a form feed after
-/// each page. An existing `output` is never replaced.
+/// each page. `extractor` is its name and version. An existing `output` is never
+/// replaced.
 pub fn prepare(
     pdf: &Path,
     output: &Path,
+    extractor: &str,
     extract: impl FnOnce(&[u8]) -> Result<String, Error>,
 ) -> Result<usize, Error> {
     let data = fs::read(pdf)?;
@@ -80,6 +123,7 @@ pub fn prepare(
         format: "journal-pdf-text-v1",
         pdf_name: &pdf.file_name().unwrap_or_default().to_string_lossy(),
         pdf_sha256: Sha256::digest(&data).iter().map(|byte| format!("{byte:02x}")).collect(),
+        extractor,
         pages,
     };
     let folder = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -97,6 +141,16 @@ pub fn prepare(
 fn is_complete_pdf(data: &[u8]) -> bool {
     let end = data.iter().rposition(|byte| !b"\0\t\n\x0c\r ".contains(byte)).map_or(0, |i| i + 1);
     data.starts_with(b"%PDF-") && data[..end].ends_with(b"%%EOF")
+}
+
+/// The name and version of `layout_text`.
+pub const BUILTIN: &str = concat!("journal-pdf ", env!("CARGO_PKG_VERSION"));
+
+/// The name and version of the installed Poppler.
+pub fn pdftotext_version() -> Result<String, Error> {
+    let shown = Command::new("pdftotext").arg("-v").output().map_err(|_| Error::NoPoppler)?;
+    let first = String::from_utf8_lossy(&shown.stderr).lines().next().unwrap_or_default().to_owned();
+    Ok(first.replace("pdftotext version", "Poppler pdftotext"))
 }
 
 /// Extract text with Poppler, keeping table columns aligned.

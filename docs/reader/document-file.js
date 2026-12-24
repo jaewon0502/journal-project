@@ -45,7 +45,9 @@
       }
     });
     if (!paragraphs.length) throw new Error('검색 파일에 읽을 수 있는 본문이 없습니다.');
-    return {text:file.pages.join('\n\f\n'), document:{name:file.pdfName, hash:file.pdfSha256, count:file.pages.length, paragraphs}};
+    // Readers place lines and columns differently. Files made before this field existed lack it.
+    const extractor = typeof file.extractor === 'string' ? file.extractor.trim() : '';
+    return {text:file.pages.join('\n\f\n'), document:{name:file.pdfName, hash:file.pdfSha256, count:file.pages.length, paragraphs, extractor}};
   }
 
   function updatePage(slot) {
@@ -120,7 +122,7 @@
       current = source.document;
       web = source.web || null;
       pdfPanel.hidden = !current;
-      status.textContent = current ? current.name + ' · PDF ' + current.count + '쪽을 불러왔습니다. 같은 원본 PDF를 연결하면 후보가 있는 쪽을 열 수 있습니다.'
+      status.textContent = current ? current.name + ' · PDF ' + current.count + '쪽을 불러왔습니다.' + (current.extractor && ' 추출 도구는 ' + current.extractor + '입니다.') + ' 같은 원본 PDF를 연결하면 후보가 있는 쪽을 열 수 있습니다.'
         : file.name + ' 본문을 불러왔습니다.';
       if (web) {
         const details = ['게시 ' + (web.published || '확인 필요'), '수정 ' + (web.modified || '확인 필요')];

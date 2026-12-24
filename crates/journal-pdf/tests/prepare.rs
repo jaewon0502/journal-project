@@ -65,6 +65,7 @@ fn writes_physical_pages_and_never_replaces_a_file() {
     let source: Value = serde_json::from_slice(&fs::read(&output).unwrap()).unwrap();
     assert_eq!(source["format"], "journal-pdf-text-v1");
     assert_eq!(source["pdfName"], "원본 자료.pdf");
+    assert!(source["extractor"].as_str().unwrap().starts_with("Poppler pdftotext "), "{source}");
     assert_eq!(source["pages"], json!(["First page\n", "", "Third page\n", ""]));
 
     let existing = folder.path().join("existing.json");
@@ -104,7 +105,7 @@ fn text_and_hash_come_from_one_snapshot() {
     let (pdf, output) = (folder.path().join("source.pdf"), folder.path().join("explicit destination.json"));
     let data = make_pdf(&[Some("Original file")]);
     fs::write(&pdf, &data).unwrap();
-    let count = prepare(&pdf, &output, |input| {
+    let count = prepare(&pdf, &output, "test", |input| {
         assert_eq!(input, data);
         fs::write(&pdf, make_pdf(&[Some("Changed file")])).unwrap();
         Ok("  Original file  \n\n\u{c}".to_owned())
@@ -113,5 +114,5 @@ fn text_and_hash_come_from_one_snapshot() {
     let source: Value = serde_json::from_slice(&fs::read(&output).unwrap()).unwrap();
     assert_eq!(source["pages"], json!(["  Original file  \n\n"]));
     fs::write(&pdf, &data).unwrap();
-    assert!(matches!(prepare(&pdf, &output, |_| Ok("x".into())), Err(Error::OutputExists(_))));
+    assert!(matches!(prepare(&pdf, &output, "test", |_| Ok("x".into())), Err(Error::OutputExists(_))));
 }
