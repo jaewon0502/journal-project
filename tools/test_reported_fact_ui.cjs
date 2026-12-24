@@ -333,6 +333,76 @@ test('보관소에 저장된 사본을 내용 근거로 쓴 예전 기록은 적
   assert.deepEqual((await p.work()).receipts, [old]);
 });
 
+// A file of an earlier version. Its first verdict rests on an archived copy, which a later rule takes back.
+async function refusedFile(t, editing = null) {
+  const copy = {...table, url:'https://web.archive.org/web/20250101/' + minutes.url}, list = [minutes, copy], article = told + '\n' + plain;
+  const verdict = {status:'attribution', sourceIds:['minutes'], reason:'속기록과 대조했다.', acknowledged:true,
+    contentStatus:'supported', contentSourceIds:['table'], contentReason:'접수대장과 같다.', contentChecked:true};
+  const {JournalFactcheck:earlier, JournalArticleRubric:rubric} = (await page(t, told, {}, '?field=1')).w;
+  const verdicts = [verdict, {status:'held', sourceIds:['minutes'], reason:'자료를 기다린다.', acknowledged:true}];
+  const receipts = earlier.prepare(article, list).rows.map((row, i) => JSON.parse(JSON.stringify(earlier.decide(row, verdicts[i], list))));
+  const report = earlier.prepare(article, list, receipts), [row] = report.rows;
+  assert.equal(report.rows.map(({status}) => status).join(), 'attribution,held');
+  const rating = {level:2, rowId:row.id, quote:row.text, sourceId:'minutes', sourceQuote:minutes.excerpt, reason:'기준 기간이 빠졌다.', impact:'많다고 읽는다.'};
+  const {reason, ...rest} = verdicts[editing] || {}, unit = report.rows[editing];
+  return {article, rating, row, file:JSON.parse(JSON.stringify(work(article, list, {receipts,
+    ...(unit && {rowDrafts:[{rowId:unit.id, articleBinding:unit.articleBinding,
+      data:{...rest, reason:'고쳐 쓰는 중이다.', acknowledged:false, contentChecked:false, factSpan:'', opinionSpan:''}}]}),
+    articleAssessment:rubric.save(report, list, {coreRowIds:[row.id], ratings:{omission:rating, wording:{...rating, level:1}}}),
+    articleAssessmentDraft:{binding:rubric.bind(report), activeId:'framing', entries:{framing:{...rubric.copyFields(rating), reason:'쓰다 만 이유'}}}})))};
+}
+const openRatings = async page => Object.fromEntries(Object.entries((await page.work()).articleAssessmentDraft?.entries || {}).map(([id, entry]) => [id, [entry.level, entry.reason]]));
+
+test('기준이 바뀌어 판단이 돌아온 예전 파일의 기사 평가는 확인 전 초안으로 옮기고, 문장을 다시 기록해도 남긴다', async t => {
+  const {article, rating, row, file} = await refusedFile(t);
+  // The study page holds them as before.
+  const field = open(t, '?field=1');
+  await load(field, file);
+  assert.deepEqual(Object.keys((await field.work()).articleAssessment.ratings), ['wording', 'omission']);
+  const p = open(t);
+  await load(p, file);
+  assert.match(p.text('file-status'), /다시 기록할 판단이 1개.*기사 평가 ‘표현과 발언 귀속’, ‘[^’]+’, ‘근거 선택과 맥락 누락’도 확인 전 초안으로 옮겼습니다/);
+  assert.doesNotMatch(p.text('file-status'), /제외했습니다/);
+  const all = {wording:['1', rating.reason], framing:['2', '쓰다 만 이유'], omission:['2', rating.reason]};
+  assert.deepEqual(await openRatings(p), all);
+  assert.deepEqual((await p.work()).articleAssessment.coreRowIds, [row.id]);
+  // The same after another save, a new source and the verdict that is recorded again.
+  const q = open(t);
+  await load(q, await p.work());
+  q.addSource({...later, locator:'2쪽'});
+  q.row(1);
+  q.set('content-status', 'unverified');
+  q.click('acknowledged');
+  q.el('decision-form').requestSubmit();
+  assert.match(q.text('review-status'), /1번 문장에/);
+  assert.deepEqual(await openRatings(q), all);
+  const section = q.el('article-rubric').querySelector('[data-section="dim-omission"]');
+  assert.match(section.textContent, /작성 중 · 집계 제외/);
+  section.querySelector('form').requestSubmit();
+  assert.equal((await q.work()).articleAssessment.ratings.omission.reason, rating.reason);
+  // Another article is not what they were about.
+  q.start(article + '\n신청은 끝났다.');
+  assert.match(q.el('article-rubric').querySelector('[data-section="dim-wording"]').textContent, /미평가/);
+});
+
+test('저장할 때 어느 문장을 고쳐 쓰는 중이었어도 그 기사 평가는 확인 전 초안으로 옮긴다', async t => {
+  for (const editing of [0, 1]) {
+    const {rating, row, file} = await refusedFile(t, editing), p = open(t);
+    await load(p, file);
+    assert.match(p.text('file-status'), /기사 평가 ‘표현과 발언 귀속’, ‘[^’]+’, ‘근거 선택과 맥락 누락’도 확인 전 초안으로 옮겼습니다/);
+    assert.doesNotMatch(p.text('file-status'), /제외했습니다/);
+    assert.deepEqual(await openRatings(p), {wording:['1', rating.reason], framing:['2', '쓰다 만 이유'], omission:['2', rating.reason]});
+    assert.deepEqual((await p.work()).articleAssessment.coreRowIds, [row.id]);
+    assert.equal((await p.work()).rowDrafts[0].data.reason, '고쳐 쓰는 중이다.');
+  }
+});
+
+test('이어 붙일 수 없는 기사 평가는 이름을 적고 원래 파일에 남아 있다고 알린다', async t => {
+  const saved = await oldFile(t), p = open(t);
+  await load(p, {...saved, receipts:saved.receipts.slice(0, 1)});
+  assert.match(p.text('file-status'), /대조되지 않는 기사 평가 또는 초안은 현재 결과에서 제외했습니다\. 뺀 항목은 ‘표현과 발언 귀속’이고, 그 내용은 원래 파일에 남아 있습니다\./);
+});
+
 test('기록한 판단을 고쳤다가 되돌리면 작업 파일에서도 기록한 판단이 남는다', async t => {
   const p = await page(t, told);
   p.judge({status:'fact', sources:['minutes'], contentSources:['table'], 'reported-checked':true});

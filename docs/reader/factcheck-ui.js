@@ -56,6 +56,8 @@
   let drafts = new Map();
   const sourcePhrases = new Map();
   let articleAssessment = null, articleAssessmentDraft = null;
+  // Set while unfinished ratings wait for a verdict that a changed rule took back. They stay when it is recorded again.
+  let ratingsReturned = false;
   const rubric = window.JournalArticleRubric, rubricUI = window.JournalArticleRubricUI;
   const parameters = new URLSearchParams(location.search);
   const studyFrame = window !== window.parent && parameters.get('study') === '1';
@@ -719,6 +721,8 @@
       ? '추가하거나 고친 자료로 발언 자료와 내용 자료가 같은 문서임이 드러나 이전 판단을 초안으로 옮겼습니다. 독립된 원자료로 내용을 확인한 뒤 다시 기록하세요.'
       : draft.sourceEdit
       ? '인용한 원자료를 수정해 이전 판단을 초안으로 옮겼습니다. 수정한 자료를 다시 대조한 뒤 기록하세요.'
+      : draft.formerText && joined(draft.formerText) === joined(row.text)
+      ? '고쳤다가 되돌린 문장이라 이유와 자료만 초안으로 옮겼습니다. 판단은 새로 고르세요.'
       : draft.formerText
       ? '고친 문장이라 이전에 적은 이유와 자료만 초안으로 옮겼습니다. 고치기 전 문장은 ‘' + draft.formerText + '’입니다. 지금 문장을 대조해 판단을 새로 고르세요.'
       : measured
@@ -1245,6 +1249,7 @@
       ({assessment:articleAssessment, draft:articleAssessmentDraft, dropped} =
         rubric.carry(before, shown, articleAssessment, articleAssessmentDraft));
     }
+    if (ratingsReturned && articleAssessmentDraft) articleAssessmentDraft = {...articleAssessmentDraft, binding:rubric.bind(result)};
     if (standardsDraft && !rubric.restoreDraft(result, sources, articleAssessmentDraft)) {
       // The new source went into a draft that hides a verdict, so the ratings wait for that verdict.
       // Adding it leaves the citations of the unfinished comparison intact.
@@ -1324,6 +1329,7 @@
     // Clear transient text and decisions when opening a different workspace.
     articleAssessment = null;
     articleAssessmentDraft = null;
+    ratingsReturned = false;
     article = text;
     hasCommittedArticle = committed;
     sources = initialSources;
@@ -1364,17 +1370,64 @@
     return new Set(letters.slice(1).map((letter, i) => letters[i] + letter));
   }
   const commonShare = (a, b) => 2 * [...a].filter(pair => b.has(pair)).length / (a.size + b.size || 1);
+  // What a sentence is recognised by. A figure has all its digits and the letter after it: 30대, 4.1%, 5만4000톤.
+  const digits = String.raw`\d[\d,.]*(?:[조억만천]\s?\d[\d,.]*)*`;
+  const [figureText, figureName, partText] = [digits, digits + '\\D?', '(?:' + digits + '|\\S)\\s*'].map(text => new RegExp(text, 'gu'));
+  const traits = (row, at) => ({row, at, text:joined(row.text), letters:letterPairs(row.text), words:letterPairs(row.text.replace(figureText, '')),
+    figures:squeezed(row.text).match(figureName) || [], parts:joined(row.text).match(partText) || []});
+  // How many parts two sentences have in common at the beginning.
+  function commonStart(old, now) {
+    const end = now.parts.findIndex((part, i) => part.trim() !== old.parts[i]?.trim());
+    return end < 0 ? now.parts.length : end;
+  }
+  // An amount is no name: 1,234명, 24명이, 24명 중에. It may have been exchanged itself. 30대는 may be either.
+  const isAmount = phrase => /\d(?:[,.조억만천]|\S{0,2}(?:(?:\s\S)?[은는이가을를의]|\s\S에)\s)/u.test(phrase);
+  // The whole phrase from a place on, if it can name the sentence: 30대 실업률은, 3층에서, 김 의원은. A quotation is no name.
+  function nameAfter(parts, from) {
+    const phrase = parts.slice(from).join('').match(/^.*?(?:[은는이가을를에]|에서)\s/su)?.[0] || '';
+    if (!phrase || isAmount(phrase) && !/[은는]\s$/u.test(phrase)) return '';
+    return /[“"][^”"]*$/u.test(parts.slice(0, from).join('') + phrase) ? '' : phrase;
+  }
+  // The two names at the first difference: 동구 인구는, 서구 인구는. With another particle or a phrase put before it the name is the same.
+  function newNames(old, now, from) {
+    const names = [old, now].map(({parts}) => nameAfter(parts, from));
+    return names.every(name => name && !/^(?:.|에서)\s$/u.test(name)) && !now.text.includes(names[0]) && !old.text.includes(names[1]) ? names : null;
+  }
+  // What two sentences have in common: letters, words without figures, figures and the beginning up to the first difference.
+  function likeness(old, now) {
+    const letters = commonShare(old.letters, now.letters), share = commonShare(old.words, now.words);
+    if (Math.max(letters, share) < 0.3) return [];
+    // A figure stays in its place, or in its order when another one was put in or taken out.
+    const placed = old.figures.length === now.figures.length, words = [...old.words].filter(pair => now.words.has(pair));
+    let next = 0;
+    const figures = old.figures.filter((figure, i) => {
+      const at = placed ? i : now.figures.indexOf(figure, next);
+      if (now.figures[at] !== figure) return false;
+      next = at + 1;
+      return true;
+    });
+    const end = commonStart(old, now);
+    return [{old, now, letters, share, words, figures, start:now.parts.slice(0, end), names:newNames(old, now, end),
+      corrections:old.figures.length - figures.length + (share < 1)}];
+  }
+  // What a pair has that its rival for the same sentence has not: words, a figure, a whole phrase before the first difference.
+  function lead(pair, rival) {
+    const has = kind => pair[kind].some(item => !rival[kind].includes(item));
+    const phrase = nameAfter(pair.start, rival.start.length), word = has('words');
+    return {word, words:word && pair.share > rival.share, figure:has('figures'), phrase:!!phrase, name:!!phrase && !isAmount(phrase)};
+  }
+  function grouped(items, key) {
+    const groups = new Map();
+    for (const item of items) groups.set(key(item), [...(groups.get(key(item)) || []), item]);
+    return groups;
+  }
   // Where each sentence of the present article stands in the next one.
   function matchRows(nextRows) {
     const places = new Map(), taken = new Set();
     const put = (old, now) => { places.set(old, now); taken.add(now); };
     const left = () => [result.rows.filter(row => !places.has(row)), nextRows.filter(row => !taken.has(row))];
     const join = key => {
-      const [before, after] = left().map(rows => {
-        const groups = new Map();
-        for (const row of rows) groups.set(key(row), [...(groups.get(key(row)) || []), row]);
-        return groups;
-      });
+      const [before, after] = left().map(rows => grouped(rows, key));
       for (const [name, rows] of before) {
         const target = after.get(name) || [];
         // As many as before stand in the order that they had.
@@ -1386,15 +1439,73 @@
     if (measured) return {places, edited:new Set()};
     join(row => joined(row.text));
     // What is left was edited, removed or added. An edited sentence keeps most of its letters.
-    // Two sentences may exchange their figures, so the words tell first which one it was.
     // The same text here means places that nothing tells apart, so nothing is guessed.
-    const [before, after] = left().map(rows => rows.map(row => ({row, text:joined(row.text), pairs:letterPairs(row.text),
-      words:letterPairs(row.text.replace(/\d[\d,.]*/gu, ''))})));
-    const candidates = before.flatMap(old => after.filter(now => now.text !== old.text)
-      .map(now => ({old:old.row, now:now.row, share:commonShare(old.pairs, now.pairs), words:commonShare(old.words, now.words)})))
-      .filter(({share}) => share >= 0.5).sort((a, b) => b.words - a.words || b.share - a.share);
+    const compare = (olds, news) => olds.flatMap(old => news.flatMap(now => now.text === old.text ? [] : likeness(old, now)));
+    const [stay, before, after] = [[...places.keys()], ...left()].map((rows, i) =>
+      rows.map(row => traits(row, (i < 2 ? result.rows : nextRows).indexOf(row))));
+    const pairs = compare(before, after), stayed = grouped(compare(stay, after), pair => pair.now);
+    const byOld = grouped(pairs, pair => pair.old), byNow = grouped(pairs, pair => pair.now);
+    // Whether a pair has the same place among the similar sentences, counted from the first and from the last.
+    // Only one of the two changes when one of them was removed or added.
+    const order = pair => {
+      const [olds, news] = [byNow.get(pair.now), byOld.get(pair.old)], [from, to] = [olds.indexOf(pair), news.indexOf(pair)];
+      return [from === to, olds.length - from === news.length - to];
+    };
+    // 2024년 수출은 and 2025년 수출은 count as one name beside 2024년 수입은, for the word that stayed is not in that one.
+    const isRenamed = ({old, names}, rival) => {
+      const [before, after] = (names || []).map(name => name.trim().split(' ').at(-1));
+      return !!names && (before !== after || (rival.old === old ? rival.now : rival.old).text.includes(after));
+    };
+    // Whether a pair is right rather than another one. Two sentences that exchanged a figure or a word have as much
+    // in common crosswise. Where the words speak for one and the beginning for the other, nothing is guessed.
+    const beats = (pair, rival) => {
+      const own = lead(pair, rival), other = lead(rival, pair);
+      if (other.words || other.phrase || pair.corrections > 1 && !own.name) return false;
+      if (!own.phrase && (isRenamed(pair, rival) || !order(pair).some(Boolean))) return false;
+      if (own.words) return own.name || !other.word && (!other.figure || pair.start.length > rival.start.length);
+      return other.figure ? own.name && order(pair).every(Boolean) : own.figure || own.name;
+    };
+    // Another sentence that was edited, removed or added has the name that this one has now or had before.
+    const isTaken = ({old, now, start, names}) => {
+      const has = (other, name, from) => other.text.includes(name) && !nameAfter(start, from);
+      return !!names && (before.some(other => other !== old && has(other, names[1], commonStart(other, now))) ||
+        after.some(other => other !== now && has(other, names[0], commonStart(old, other))));
+    };
+    const kept = new Map(places), stands = new Set(taken);
+    // A sentence that stayed is no rival, but it shows that the words alone do not name a sentence like it.
+    // A pair goes across it only with the same beginning.
+    const isNamed = (pair, like) => {
+      const own = lead(pair, like), other = lead(like, pair), once = pair.corrections < 2;
+      const crosses = (like.old.at < pair.old.at) !== (nextRows.indexOf(kept.get(like.old.row)) < pair.now.at);
+      if (crosses && !own.phrase) return false;
+      return own.name ? once || !other.figure : once && (own.words && !other.figure || own.figure && !other.words);
+    };
+    // Between the same unchanged sentences as before.
+    const inPlace = ({old, now}) => {
+      const beside = (rows, at, as) => [rows.slice(0, at).reverse(), rows.slice(at + 1)].map(side => side.map(as).find(Boolean));
+      const next = beside(nextRows, now.at, row => stands.has(row) && row);
+      return beside(result.rows, old.at, row => kept.get(row)).every((row, i) => row === next[i]);
+    };
+    // There less is needed: the same beginning, or one correction. With another name something else has to be the same.
+    const isKept = (pair, like) => {
+      const own = lead(pair, like), once = pair.corrections < 2;
+      return own.phrase || (pair.names ? once && (own.word || own.figure) : once || own.figure);
+    };
+    const isSure = pair => {
+      const rivals = [...byOld.get(pair.old), ...byNow.get(pair.now)].filter(rival => rival !== pair), likes = stayed.get(pair.now) || [];
+      // The only edited sentence is known by its place.
+      if (before.length === 1 && after.length === 1 && inPlace(pair)) return true;
+      if (pair.letters < 0.5) return false;
+      if (!rivals.length && inPlace(pair)) return likes.every(like => isKept(pair, like)) && !isTaken(pair);
+      // One that was moved away keeps its name.
+      if (!rivals.length && pair.names && !nameAfter(pair.start, 0)) return false;
+      return rivals.every(rival => beats(pair, rival)) && likes.every(like => isNamed(pair, like)) && !isTaken(pair);
+    };
     const edited = new Set();
-    for (const {old, now} of candidates) if (!places.has(old) && !taken.has(now)) { put(old, now); edited.add(old); }
+    for (const pair of pairs.filter(isSure)) {
+      put(pair.old.row, pair.now.row);
+      edited.add(pair.old.row);
+    }
     return {places, edited};
   }
   // The input for the next article as unconfirmed drafts, with the sentences that were edited and those without a place.
@@ -1408,10 +1519,9 @@
       if (!edited.has(old)) { recovered.set(now.id, draftFrom(d)); continue; }
       // The verdict was about other words, so only the reasons and the sources go along.
       changed.push({old, now, status:d.status});
-      const {reason, sourceIds, contentSourceIds, contentReason} = d, formerText = d.formerText || old.text;
+      const {reason, sourceIds, contentSourceIds, contentReason} = d;
       recovered.set(now.id, draftFrom({reason, sourceIds, contentSourceIds, contentReason, recorded:d.recorded || record,
-        // After an edit and its reversal these are the words of the recorded verdict again.
-        ...(joined(formerText) !== joined(now.text) && {formerText})}));
+        formerText:d.formerText || old.text}));
     }
     return {recovered, changed, lost};
   }
@@ -1468,12 +1578,34 @@
       : {};
   }
 
+  // The article ratings, unfinished ones too, and the core marks that this article has and the one of `state` has not.
+  function ratingsOnlyHere(state) {
+    const content = fields => {
+      const {rowId, compareRowId, ...rest} = rubric.copyFields(fields);
+      return Object.values(rest).some(Boolean) ? [joined(JSON.stringify(rest))] : [];
+    };
+    const [here, there] = [articleState(), state].map(({article, receipts, articleAssessment, articleAssessmentDraft, shown:{report, sources}}) => {
+      const saved = rubric.evaluate(report, sources, articleAssessment).saved && articleAssessment;
+      // An open edit of a sentence hides the ratings until it is recorded or taken back.
+      const open = [report, engine.report(article, sources, receipts)]
+        .map(seen => rubric.restoreDraft(seen, sources, articleAssessmentDraft)).find(Boolean)?.entries || {};
+      const of = id => [saved?.ratings?.[id], open[id], open[id]?.previous].filter(Boolean).flatMap(content);
+      return {of, open, core:report.rows.filter(row => saved?.coreRowIds?.includes(row.id)).map(row => joined(row.text))};
+    });
+    const rated = rubric.dimensions.filter(({id}) => here.of(id).some(text => !there.of(id).includes(text)));
+    const core = here.core.filter(text => !there.core.includes(text)).length;
+    return [...rated.map(({id}) => dimensionTitle(id) + (here.open[id] ? '(작성 중)' : '')), ...(core ? ['핵심 주장 표시 ' + core + '개'] : [])];
+  }
   // The step back brings the input of that time. What was put in for the article that is left goes
   // along where the restored one has none. The rest is told, because one more change forgets it.
   function stepBack(state, rows) {
     const {recovered, changed, lost} = carryDrafts(rows);
     const gone = lost.filter(row => holdsMore(inputOf(row.id, recordOf(row)))).length;
+    const ratings = ratingsOnlyHere(state), left = [articleAssessment, articleAssessmentDraft];
     const moved = restoreArticle(state), added = [], hidden = [];
+    // Where the restored article has none, the work file keeps those that do not fit, as after any other change.
+    articleAssessment ??= left[0];
+    articleAssessmentDraft ??= left[1];
     for (const row of rows.filter(row => recovered.has(row.id))) {
       const draft = recovered.get(row.id), edit = changed.find(({now}) => now === row);
       const own = inputOf(row.id, receipts.find(receipt => receipt.rowId === row.id)) || {};
@@ -1488,24 +1620,27 @@
       edited.length && editedText(edited, rows),
       hidden.length && rowNumbers(hidden, rows) + ' 문장은 두 기사에 적은 내용이 달라 그때 것을 불러왔습니다.',
       gone && '이 기사에 없는 문장에 적은 내용 ' + gone + '개는 넣지 않았습니다.',
-      (hidden.length || gone) && '빠진 내용은 ‘' + byId('undo-article').textContent + '’를 한 번 더 누르면 다시 나오고, 기사를 또 고치면 사라집니다.'];
-    return {unseen:hidden.length + gone, text:text.filter(Boolean).join(' ')};
+      ratings.length && '방금까지 보던 기사에만 있는 기사 평가는 넣지 않았습니다 · ' + ratings.join(', ') + '.',
+      (hidden.length || gone || ratings.length) && '빠진 내용은 ‘' + byId('undo-article').textContent + '’를 한 번 더 누르면 다시 나오고, 기사를 또 고치면 사라집니다.'];
+    return {unseen:{count:hidden.length + gone + ratings.length, ratings}, text:text.filter(Boolean).join(' ')};
   }
   const editedText = (edited, rows) => '고친 ' + rowNumbers(edited, rows) + ' 문장은 이유와 자료만 옮겼으니 판단을 새로 고르세요.';
   function changeQuestion(changed, lost) {
     if (measured) return lost.length && '검토한 구간 또는 주변 문맥이 달라져 이전 입력 ' + lost.length + '개를 새 기사에 옮길 수 없습니다. 계속할까요? 취소하면 기존 기사를 유지하므로 작업 파일을 먼저 저장할 수 있습니다.';
     const parts = [changed.length && '고친 문장 ' + rowNumbers(changed.map(({old}) => old)) + ' · 이유와 자료는 옮기지만 판단은 새로 골라야 합니다.',
       lost.length && '옮길 곳을 찾지 못한 문장 ' + rowNumbers(lost) + ' · 적은 내용이 새 기사에 이어지지 않습니다.',
-      earlier?.unseen && '직전 기사에만 남은 내용 ' + earlier.unseen + '개 · 계속하면 더는 불러올 수 없습니다.'].filter(Boolean);
+      earlier?.unseen?.count && '직전 기사에만 남은 내용 ' + earlier.unseen.count + '개' + (earlier.unseen.ratings.length ? '(기사 평가 ' + earlier.unseen.ratings.join(', ') + ')' : '') +
+        ' · 계속하면 더는 불러올 수 없습니다.'].filter(Boolean);
     return parts.length && [...parts, '그 밖에 기록한 판단은 모두 다시 확인할 초안이 됩니다.', '계속할까요? 계속한 뒤에도 이 창에서는 문장 검토의 ‘' + byId('undo-article').textContent + '’로 지금 상태를 다시 불러올 수 있습니다. 취소하면 기존 기사를 유지합니다.'].join('\n');
   }
   // Everything that belongs to the text of the article. The date, the views and the sources stay.
   function articleState() {
     return {article, receipts, drafts, unplaced, blindReview, currentId, articleAssessment, articleAssessmentDraft, shown,
+      ratingsReturned:ratingsReturned && !!articleAssessmentDraft,
       url:byId('share-article-url').value, phrases:[...sourcePhrases]};
   }
   function restoreArticle(state) {
-    ({receipts, unplaced, blindReview, currentId, articleAssessment, articleAssessmentDraft, shown} = state);
+    ({receipts, unplaced, blindReview, currentId, articleAssessment, articleAssessmentDraft, ratingsReturned, shown} = state);
     drafts = new Map([...state.drafts].map(([rowId, draft]) => [rowId, withoutTicks(draft)]));
     const before = shown.sources;
     // Joining the letters of an old file changed its sources, too, in either direction. An edit by the editor stays.
@@ -1549,6 +1684,7 @@
           drafts = recovered;
           receipts = [];
           unplaced = null;
+          ratingsReturned = false;
           currentId = null;
           // No receipt is left that rests on the letters of these sources.
           const composed = sources.map(joinedSource);
@@ -2482,6 +2618,7 @@
         ...(sourcePdfHash ? {pdfSha256:sourcePdfHash} : {}),
         ...(suggestedLocator ? {suggestedLocator} : {}),
         ...(!byId('source-location-review').hidden ? {locationReview: byId('source-location-checked').checked ? 'confirmed' : 'pending'} : {}),
+        ...(staleDetailsOnly && !measured ? {staleDetails: staleDetailsOnly} : {}),
         ...(sourceDraftIsDirty() ? {targetBinding: sourceForRow, panelOpen: byId('sources-panel').open} : {})}
     };
   }
@@ -2604,7 +2741,7 @@
       if (w.sourceDraft.suggestedLocator === byId('source-locator').value)
         suggestedLocator = byId('source-locator').value;
       if (['pending', 'confirmed'].includes(w.sourceDraft.locationReview))
-        setLocationReview(true, w.sourceDraft.locationReview === 'confirmed');
+        setLocationReview(true, w.sourceDraft.locationReview === 'confirmed', !measured && [true, 'origin'].includes(w.sourceDraft.staleDetails) && w.sourceDraft.staleDetails);
       if (!edit) claimTypedDetails();
       refresh();
       const target = currentRow();
@@ -2642,6 +2779,21 @@
       }
       articleAssessmentDraft ??= committed.draft;
     }
+    const refused = checked.rows.filter(row => row.priorDecision || row.attributionDraft).length;
+    let returned = [];
+    // An open edit of a sentence hides its verdict, so the recorded ones count here.
+    const recorded = trust && dropped && !measured && engine.report(article, sources, keep);
+    if (recorded && recorded.rows.some(row => row.priorDecision)) {
+      // The ratings were made beside a verdict that a later rule takes back. They come as unfinished ones.
+      const rows = recorded.rows.map(({priorDecision, ...row}) => priorDecision
+        ? {...row, receipt:priorDecision, status:priorDecision.status} : row);
+      const then = workspace.review({...recorded, rows}, sources, w.articleAssessment, w.articleAssessmentDraft);
+      const ratings = Object.entries(then.assessment.saved?.ratings || {}).map(([id, rating]) => [id, rubric.copyFields(rating)]);
+      const draft = rubric.restoreDraft(result, sources, {binding:rubric.bind(result), activeId:'',
+        entries:{...Object.fromEntries(ratings), ...then.draft?.entries}});
+      if (draft) { articleAssessmentDraft = draft; returned = Object.keys(draft.entries); }
+    }
+    ratingsReturned = !measured && !!refused && !!articleAssessmentDraft;
     renderArticleAssessment();
     dirty = false;
     if (trust) {
@@ -2652,7 +2804,6 @@
       if (!Object.values(unplaced).some(Boolean)) unplaced = null;
       showSummary();
     }
-    const refused = checked.rows.filter(row => row.priorDecision || row.attributionDraft).length;
     const again = (trust && refused ? ' 판정 기준이 바뀌어 다시 기록할 판단이 ' + refused + '개 있습니다. 그 문장을 열면 전에 적은 내용이 나옵니다.' : '') +
       (!blindReview && looseParts() ? ' 이 작업의 ' + looseParts() + '는 풀어진 한글 자모로 저장돼 있습니다. ‘검토할 기사’를 열어 ‘검토 목록 만들기’를 누르면 합칠 수 있습니다.' : '');
     if (unplaced) {
@@ -2660,7 +2811,12 @@
       return;
     }
     if (trust && dropped) {
-      message('file-status', '작업 파일을 열었습니다. 현재 원문·근거·판정과 대조되지 않는 기사 평가 또는 초안은 현재 결과에서 제외했습니다.' + again);
+      const [there, here] = [w, {articleAssessment, articleAssessmentDraft}].map(work => ratedDimensions(work.articleAssessment, work.articleAssessmentDraft));
+      const names = list => rubric.dimensions.filter(({id}) => list.includes(id)).map(({id}) => dimensionTitle(id)).join(', ');
+      const gone = measured ? '' : names(there.filter(id => !here.includes(id)));
+      message('file-status', '작업 파일을 열었습니다.' + (returned.length && !gone ? '' : ' 현재 원문·근거·판정과 대조되지 않는 기사 평가 또는 초안은 현재 결과에서 제외했습니다.') +
+        (gone && ' 뺀 항목은 ' + gone + '이고, 그 내용은 원래 파일에 남아 있습니다.') + again +
+        (returned.length ? ' 기사 평가 ' + names(returned) + '도 확인 전 초안으로 옮겼습니다. 문장을 다시 기록한 뒤 대조해 기록하세요.' : ''));
       return;
     }
     const restoredCount = result.rows.filter(row => row.receipt).length;
