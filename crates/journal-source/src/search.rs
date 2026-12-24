@@ -22,7 +22,7 @@ pub use phrase::with_source_phrase;
 
 use budget::{fiscal_prose, fiscal_table_answer};
 use household::household_scope_rows;
-use labour::{annual_counts, annual_rows, labour_summary};
+use labour::{annual_counts, annual_rows, is_from_accepted_pdf, labour_summary};
 use register::dated_rows;
 use wages::wage_basis_rows;
 
@@ -113,10 +113,15 @@ fn trend_answer<'t>(
         answer.passages = find(document, query, options).into_iter().map(Passage::Hit).collect();
         return answer;
     }
-    let counts = match table.hits.as_slice() {
-        [row] if table.state == State::Candidates => annual_counts(document, row, pdf_sha256),
+    let row = match table.hits.as_slice() {
+        [row] if table.state == State::Candidates => Some(row),
         _ => None,
     };
+    let counts = row.and_then(|row| annual_counts(document, row, pdf_sha256));
+    // The accepted text is one reader's. Other readers space the same page differently.
+    if counts.is_none() && row.is_some_and(|row| is_from_accepted_pdf(row, pdf_sha256)) {
+        answer.notice = Some("이 PDF의 취업자 수와 인구는 Poppler로 만든 검색 파일에서만 함께 보여 줍니다. 원표에서 두 해의 인원을 확인하세요.".into());
+    }
     let rows = table.hits.into_iter().map(|row| TrendPassage { row, annual_counts: None });
     answer.passages = rows.map(Passage::Trend).collect();
     if let Some(Passage::Trend(row)) = answer.passages.first_mut() {

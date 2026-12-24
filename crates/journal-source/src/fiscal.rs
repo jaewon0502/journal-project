@@ -6,6 +6,9 @@ use crate::js::{Caps, Re, before, nfkc, trim, unique};
 use crate::re;
 use serde::{Deserialize, Serialize};
 
+/// 정부안, but not the first letters of 정부 안전, 정부 안보 and the like.
+pub(crate) const GOVERNMENT_BILL: &str = r"정부\s*안(?!전|보(?!다)|내|건|팎|정|심)";
+
 /// The step of the budget process, or the measure, that an amount belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,7 +85,7 @@ fn concerns_budget(text: &str) -> bool {
 
 fn clause_stages(clause: &str) -> impl Iterator<Item = Stage> + use<> {
     let requested = re!(r"(?:요구|요청)(?:액|서|안|하[였는]|했|한|해|받은)|부처\s*요구");
-    let proposal = re!(r"정부\s*안|정부\s*(?:제출|편성)안|국회\s*제출안|제출안");
+    let proposal = re!(format!(r"{GOVERNMENT_BILL}|정부\s*(?:제출|편성)안|국회\s*제출안|제출안"));
     let approval = re!(
         r"확정\s*(?:액|예산)|본예산(?!안)|(?:국회|본회의|의회).{0,45}?(?:의결|가결|통과|승인|확정)|(?:의결|가결|통과|확정)(?:된|한|했|됐|되었|하였|액)|예산(?:안|액)?(?:을|를|이|가)?\s*확정"
     );
@@ -105,7 +108,8 @@ fn clause_stages(clause: &str) -> impl Iterator<Item = Stage> + use<> {
         && !adoption_mention
         && !intermediate
         && !re!(r"수정안|의원안|표결|부결").test(clause);
-    let proposed = (proposal.test(clause) || plain_bill) && stated(clause, re!(r"정부\s*안|제출안|예산안"));
+    let proposed = (proposal.test(clause) || plain_bill)
+        && stated(clause, re!(format!("{GOVERNMENT_BILL}|제출안|예산안")));
     let spent = !other_execution_measure(clause)
         && spending.test(clause)
         && stated(clause, re!(r"집행|지출|지급|결산"));
@@ -132,7 +136,11 @@ fn is_unsettled(clause: &str, mention: &Caps) -> bool {
     let uncertain = re!(
         r"(?:할|될)\s*(?:예정|계획|전망|가능|것)|(?:[하지되]\s*)?지\s*(?:않|못)|하지\s*못|되지\s*못|여부|예정|전망|목표|예측|보류|부결|무산|계획|기대|전(?:에|이다|$)|아직|예상|미공개|미발표"
     );
-    let following = opening(mention.rest(), 12);
+    let mut following = opening(mention.rest(), 12);
+    // The limit can cut 전국 or 전체 after 전.
+    if re!(r"^(?!까지|이|에|의|은|인)[가-힣]").test(&mention.rest()[following.len()..]) {
+        following = following.strip_suffix('전').unwrap_or(following);
+    }
     let tail = re!(r"[,;.!?]|\s(?:이후|뒤|반면|다만|그러나|하지만)\s")
         .exec(following)
         .map_or(following, |end| &following[..end.start()]);
@@ -177,7 +185,7 @@ pub fn years(text: &str) -> Vec<String> {
     let mut found = re!(r"(?<!\d)(?:19|20)\d{2}(?=\s*(?:회계\s*연도|년도))").match_all(text);
     if found.is_empty() {
         found = re!(
-            r"(?<!\d)(?:19|20)\d{2}(?=\s*년)|올해|금년|당해연도|지난해|작년|전년도?|내년|차년도|다음\s*해"
+            r"(?<!\d)(?:19|20)\d{2}(?=\s*년)|올해|금년|당해연도|지난해|(?<![시제])작년|전년도?|내년|차년도|다음\s*해"
         )
         .match_all(text);
     }
@@ -219,6 +227,12 @@ pub fn project(text: &str) -> Option<String> {
 
 /// Whether a word before a project name belongs to the sentence, not the name.
 fn ends_before_name(word: &str) -> bool {
+    // Nouns whose last letter looks like a particle.
+    if re!(r"마을$|^(?:가을|고을|회의|협의|합의|논의|심의|강의|문의|건의|동의|정의|주의|편의|창의)$")
+        .test(word)
+    {
+        return false;
+    }
     re!(r"^(?:(?:19|20)\d{2}(?:회계연도|년도|년)|올해|지난해|작년|내년|해당|대한|위한|그|이)$").test(word)
         || re!(r"(?:에서|으로|관한|제안한|발의한|추진한|시행한|\S[은는을를의])$").test(word)
 }
@@ -349,5 +363,28 @@ mod tests {
                 (None, String::new(), None),
             ]
         );
+    }
+
+    #[test]
+    fn a_word_that_only_looks_like_a_stage_a_year_or_a_particle() {
+        // 정부 안전 is no 정부안.
+        assert_eq!(stages("정부 안전 예산의 결산액은 3억 원이다."), [Stage::Spent]);
+        assert_eq!(stages("정부 안보 예산의 결산액은 3억 원이다."), [Stage::Spent]);
+        assert_eq!(stages("올해 예산은 정부안보다 3억 원 많다."), [Stage::Proposal]);
+        // The window of 12 ends after 전 of 전국.
+        assert_eq!(stages("예산 집행액 12345678 전국 합계"), [Stage::Spent]);
+        assert_eq!(stages("예산 집행액 12345678 전에는"), []);
+        // 시작년도 and 제작년도 are not 작년.
+        assert_eq!(years("시작년도와 제작년도의 예산"), [""; 0]);
+        assert_eq!(years("작년도 예산"), ["지난해"]);
+        for (text, name) in [
+            ("2025년 마을 도서관 사업의 예산", "마을도서관"),
+            ("2025년 산촌마을 정비 사업의 예산", "산촌마을정비"),
+            ("2025년 회의 지원 사업의 예산", "회의지원"),
+            ("국회의 청년 지원 사업의 예산", "청년지원"),
+            ("누리구는 도서관을 돌봄 사업의", "돌봄"),
+        ] {
+            assert_eq!(project(text).as_deref(), Some(name), "{text}");
+        }
     }
 }

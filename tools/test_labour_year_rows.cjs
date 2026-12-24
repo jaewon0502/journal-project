@@ -57,3 +57,15 @@ test('완전한 발행물 없이 두 표의 수치와 열만 일치하면 다른
   assert.equal(hit.annualRate.current.value,'62.7');
   assert.equal(hit.annualCounts,undefined);
 });
+
+test('인원 근거를 등록한 PDF인데 본문을 다른 도구로 추출했으면 근거가 빠진 까닭을 알린다', () => {
+  const table = ['2024년 연간 고용동향', '          ’22년    ’23년    ’24년',
+    ' 15세이상  고용률(%)    62.1    62.6    62.7', ' (전년대비 증감, %p)    ( 1.6) ( 0.5) ( 0.1)'].join('\n');
+  const relative = '2024년 연간 15세 이상 고용률은 2023년보다 상대 0.1% 증가했다.';
+  const known = {pdfSha256:'69325b4d227fc0cbe62e1ff6e26d59eccbeb35cbd0d40a1b15f7b5bbe0ed1a93'};
+  const found = search(table, relative, known);
+  assert.equal(found.passages[0].annualRate.requestedUnit, '%');
+  assert.match(found.notice, /Poppler/);
+  assert.equal(search(table, relative).notice, undefined);
+  assert.equal(search(table, relative, {pdfSha256:'0'.repeat(64)}).notice, undefined);
+});

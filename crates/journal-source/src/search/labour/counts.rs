@@ -44,6 +44,12 @@ pub(in crate::search) fn annual_counts<'t>(
     if is_validated { overview_counts(text, &passage.years, rate) } else { None }
 }
 
+/// Whether a relative change comes from the PDF whose counts are accepted.
+pub(in crate::search) fn is_from_accepted_pdf(passage: &TrendRow, pdf_sha256: Option<&str>) -> bool {
+    pdf_sha256 == Some(LABOUR_PDF_SHA256)
+        && passage.annual_rate.as_ref().is_some_and(|rate| rate.requested_unit == RateUnit::Percent)
+}
+
 /// The checksum of the `pdftotext` stream that the pages of a text came from.
 fn layout_sha256(text: &str) -> String {
     // document-file joins the PDF page strings with LF+FF+LF. Its original

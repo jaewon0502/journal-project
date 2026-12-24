@@ -1,9 +1,36 @@
 //! Notes on the figures of a sentence that the cited excerpts do not show.
 //!
-//! The notes are advice beside a row. They change no verdict and are never stored.
-//! The check itself is not written yet: every answer is empty.
+//! The notes are advice beside a row. They change no verdict and are never stored. Where a
+//! figure can be read in several ways, one way that the excerpts hold is enough: a wrong note
+//! costs the editor more than a missing one.
+//!
+//! * `parse` reads amounts, dates, clock times and labels, with `units` and `dates`.
+//! * `source` adds the units of headings and the names beside each amount.
+//! * `terms` sorts the amounts of the excerpts by the names and the times of the sentence.
+//! * `cues` reads the words that ask for arithmetic, and `lists` finds what can be counted.
+//! * `derive` compares values and looks for one step of arithmetic.
 
+mod cues;
+mod dates;
+mod derive;
+mod lists;
+mod parse;
+mod source;
+mod terms;
+mod units;
+
+use cues::{Cue, cue_after, cue_before};
+use dates::{Date, Part};
+use derive::{Goal, Match, Step};
+use journal_source::js::{after, before};
+use journal_source::re;
+use parse::{Amount, Figure, Label, Reading, Sign};
 use serde::Serialize;
+use source::{Place, Source};
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+use terms::{Term, Vocabulary, distinct, terms};
+use units::Unit;
 
 /// Why a figure has a note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -53,20 +80,426 @@ pub struct NumberCheck {
 
 /// Compare the figures of a sentence with all excerpts together. Speech sources and content
 /// sources need a call each: a transcript holds every figure that the speaker said.
-pub fn unsupported_numbers(_sentence: &str, _excerpts: &[String]) -> NumberCheck {
-    NumberCheck::default()
+pub fn unsupported_numbers(sentence: &str, excerpts: &[String]) -> NumberCheck {
+    let sources = source::read_all(excerpts);
+    if sources.is_empty() {
+        return NumberCheck::default();
+    }
+    let text = parse::fold(sentence);
+    let figures = parse::read(&text);
+    let page = Comparison::new(&text, &figures, &sources);
+    let mut check = NumberCheck::default();
+    let mut last_date: Option<usize> = None;
+    for (i, figure) in figures.iter().enumerate() {
+        let range = &figure.range;
+        // Folding keeps the number of characters.
+        let offset = |at: usize| sentence.chars().take(text[..at].chars().count()).map(char::len_utf16).sum();
+        let (start, end) = (offset(range.start), offset(range.end));
+        let words = |start: usize, end: usize| {
+            String::from_utf16_lossy(
+                &sentence.encode_utf16().skip(start).take(end - start).collect::<Vec<_>>(),
+            )
+        };
+        match page.judge(i, figure) {
+            Answer::Held => {}
+            Answer::Calculated(how) => {
+                check.calculated.push(Calculated { start, end, text: words(start, end), how })
+            }
+            Answer::Unsupported(reason) => {
+                // The parts of one date make one note.
+                let joined = figure.date().is_some()
+                    && last_date.is_some_and(|end| text[end..range.start].trim().is_empty());
+                match check.unsupported.last_mut() {
+                    Some(note) if joined && note.reason == reason => {
+                        (note.end, note.text) = (end, words(note.start, end));
+                    }
+                    _ => check.unsupported.push(Unsupported { start, end, text: words(start, end), reason }),
+                }
+                last_date = figure.date().map(|_| range.end);
+            }
+        }
+    }
+    check
+}
+
+/// UTF-16 units that belong to a figure, and those of its sentence. A text without an end can
+/// be long.
+const NEAR: usize = 60;
+const WIDE: usize = 400;
+
+enum Answer {
+    /// The excerpts hold the figure, or they cannot tell.
+    Held,
+    Calculated(String),
+    Unsupported(Reason),
+}
+
+struct Comparison<'a> {
+    text: &'a str,
+    figures: &'a [Figure],
+    places: Vec<Place>,
+    vocabulary: Vocabulary,
+    /// All names of the sentence.
+    all: u128,
+    sources: &'a [Source],
+    terms: Vec<Term<'a>>,
+    dates: Vec<Date>,
+    /// Whether an excerpt says 올해 or 지난달.
+    relative: [OnceLock<bool>; 3],
+    /// The pairs of figures in 48억 원에서 61억 원으로.
+    routes: Vec<(usize, usize)>,
+}
+
+impl<'a> Comparison<'a> {
+    fn new(text: &'a str, figures: &'a [Figure], sources: &'a [Source]) -> Self {
+        let places = source::places(text, figures);
+        let nouns = figures.iter().filter_map(|figure| {
+            let tail = &text[figure.range.end..];
+            source::name_after(tail).map(|(name, _)| name).or_else(|| source::noun_after(tail))
+        });
+        let mut words = source::words(text, 0..text.len(), figures, true);
+        for (half, quarters) in [("상반기", ["1분기", "2분기"]), ("하반기", ["3분기", "4분기"])]
+        {
+            if text.contains(half) {
+                words.extend(quarters.map(str::to_owned));
+            }
+        }
+        let vocabulary = Vocabulary::new(
+            words
+                .iter()
+                .cloned()
+                .chain(nouns.map(str::to_owned))
+                .chain(places.iter().flat_map(|p| p.names.clone())),
+        );
+        let mut terms = terms(sources, &vocabulary);
+        for (i, figure) in figures.iter().enumerate().take(128) {
+            for amount in figure.amounts() {
+                for term in &mut terms {
+                    if amount.unit.fits(term.amount.unit) && amount.agrees(term.amount.value).is_some() {
+                        term.printed |= 1 << i;
+                    }
+                }
+            }
+        }
+        let amounts: Vec<usize> =
+            (0..figures.len().min(128)).filter(|i| source::counts(&figures[*i])).collect();
+        let route = |pair: &[usize]| {
+            let tail = |i: usize| after(text, figures[i].range.end, 8);
+            let from = re!(r"^에서\s").test(tail(pair[0]));
+            (from && re!(r"^(?:으로|로)(?![가-힣])").test(tail(pair[1]))).then(|| (pair[0], pair[1]))
+        };
+        let routes = amounts.windows(2).filter_map(route).collect();
+        let dates = unique_dates(sources);
+        let all = vocabulary.shared(&words);
+        Self {
+            text,
+            figures,
+            places,
+            vocabulary,
+            all,
+            sources,
+            terms,
+            dates,
+            relative: Default::default(),
+            routes,
+        }
+    }
+
+    fn judge(&self, place: usize, figure: &Figure) -> Answer {
+        let mut answer = Answer::Held;
+        for reading in &figure.readings {
+            let read = match reading {
+                Reading::Amount(amount) => self.amount(place, figure, amount),
+                Reading::Date(date, part) => self.date(figure, date, *part),
+                Reading::Clock(minutes, certain) => self.clock(*minutes, *certain),
+                Reading::Label(label) => match self.label(label) {
+                    // An amount that is a label too, such as 20대, needs a label that is equal.
+                    None if figure.readings.len() > 1 => continue,
+                    None | Some(true) => Answer::Held,
+                    Some(false) => Answer::Unsupported(Reason::Label),
+                },
+            };
+            match read {
+                Answer::Unsupported(Reason::OtherItem) => return read,
+                Answer::Unsupported(_) if matches!(answer, Answer::Unsupported(_)) => {}
+                Answer::Unsupported(_) => answer = read,
+                read => return read,
+            }
+        }
+        answer
+    }
+
+    fn amount(&self, place: usize, figure: &Figure, amount: &Amount) -> Answer {
+        let (mut hits, mut others, mut other_unit, mut shown) = (vec![], vec![], false, None);
+        let cue = match cue_before(&self.text[..figure.range.start], Sign::None) {
+            Cue::None => cue_after(after(self.text, figure.range.end, NEAR)),
+            cue => cue,
+        };
+        // 17개 시도지사 are 17명.
+        let loose = |value: &Amount| value.unit == Unit::Person && re!(r"[개곳]$").test(&amount.text);
+        let mut held = self.is_number_of(amount);
+        for term in &self.terms {
+            let value = term.amount;
+            match amount.agrees(value.value) {
+                Some(kind) if !amount.unit.fits(value.unit) => {
+                    held |= kind == Match::Same && loose(value);
+                    other_unit |= kind == Match::Same && amount.unit.is_mistaken_for(value.unit);
+                }
+                Some(_) if self.is_opposite(cue, amount, term) => {}
+                Some(kind) => {
+                    hits.push(term);
+                    let sign = if kind == Match::Same { "=" } else { "≒" };
+                    let converted = kind == Match::Rounded || value.size != amount.size;
+                    let how = converted.then(|| format!("{} {sign} {}", term.text(), amount.text));
+                    // An equal value needs no explanation.
+                    shown = Some(shown.map_or(how.clone(), |shown: Option<String>| shown.and(how)));
+                }
+                None if amount.unit.fits(value.unit) => others.push(term),
+                None => {}
+            }
+        }
+        if let Some(how) = shown {
+            return match how {
+                _ if self.names_another_item(place, figure, cue, &hits, &others) => {
+                    Answer::Unsupported(Reason::OtherItem)
+                }
+                Some(how) => Answer::Calculated(how),
+                None => Answer::Held,
+            };
+        }
+        let goal = self.goal(place, figure, amount);
+        match goal.derive() {
+            Step::Found(how) => return Answer::Calculated(how),
+            Step::Unsure => return Answer::Held,
+            Step::None => {}
+        }
+        if held || self.is_unsure(figure, amount) {
+            return Answer::Held;
+        }
+        // From 57% to 61% are 4%p and no 4%.
+        let points = Amount { unit: Unit::Point, ..amount.clone() };
+        let other_unit = other_unit
+            || amount.unit == Unit::Percent
+                && matches!(self.goal(place, figure, &points).derive(), Step::Found(_));
+        Answer::Unsupported(if other_unit { Reason::Unit } else { Reason::Missing })
+    }
+
+    fn goal<'g>(&'g self, place: usize, figure: &Figure, amount: &'g Amount) -> Goal<'g> {
+        let (start, end) = (figure.range.start, figure.range.end);
+        // The last amount before the figure. A date between the two belongs to the figure.
+        let earlier = self.figures[..place].iter().rposition(source::counts);
+        let from = earlier.map_or(0, |i| self.figures[i].range.end);
+        let own = self.vocabulary.shared(&self.places[place].names);
+        let route = self.routes.iter().find(|(from, to)| *from != place && *to != place);
+        let route = route.map(|(from, to)| (1 << from, 1 << to));
+        let unit = |i: &usize| self.figures[*i].amounts().next().map(|amount| amount.unit);
+        let mut earlier = (0..place.min(128)).rev().filter(|i| source::counts(&self.figures[*i]));
+        let last_two = earlier.next().zip(earlier.next()).filter(|(to, from)| unit(to) == unit(from));
+        let last_two = last_two.map(|(to, from)| (1 << from, 1 << to));
+        Goal {
+            amount,
+            sentence: &self.text
+                [start - before(self.text, start, WIDE).len()..end + after(self.text, end, WIDE).len()],
+            gap: &self.text[from..start],
+            lead: before(self.text, start, NEAR),
+            tail: after(self.text, end, NEAR),
+            own,
+            all: self.all,
+            after: source::name_after(&self.text[end..])
+                .map_or(0, |(word, _)| self.vocabulary.shared(&[word.to_owned()])),
+            vocabulary: &self.vocabulary,
+            bit: 1_u128.checked_shl(place as u32).unwrap_or(0),
+            route,
+            last_two,
+            sources: self.sources,
+            terms: &self.terms,
+        }
+    }
+
+    /// Whether a value of the excerpt has the other sign: 5% 늘었다 beside -5%.
+    fn is_opposite(&self, cue: Cue, amount: &Amount, term: &Term) -> bool {
+        // ▲ can be either.
+        if [amount.sign, term.amount.sign].contains(&Sign::Triangle) {
+            return false;
+        }
+        let text = &self.sources[term.source].text;
+        let falls = || {
+            let near = [before(text, term.start, 30), after(text, term.end, 30)];
+            near.iter().any(|near| {
+                re!(r"감소|줄[어었인]|하락|내[렸려린]|떨어|적자|손실|영하|마이너스|△|▲|▼|▽|인하|낮|역성장|감액").test(near)
+            })
+        };
+        match (amount.sign, term.amount.sign) {
+            (Sign::Minus, Sign::None | Sign::Plus) => !falls(),
+            (Sign::Plus, Sign::Minus) => true,
+            (Sign::None, Sign::Minus) => cue == Cue::Change(Some(true)),
+            (Sign::None, Sign::None) if matches!(amount.unit, Unit::Percent | Unit::Point) => {
+                let Cue::Change(Some(up)) = cue else { return false };
+                let line = text[..term.start].rfind('\n').map_or(0, |at| at + 1);
+                let beside = cue_after(after(text, term.end, NEAR));
+                let beside = if beside == Cue::None {
+                    cue_before(&text[line..term.start], Sign::None)
+                } else {
+                    beside
+                };
+                beside == Cue::Change(Some(!up))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a value of the sentence stands in the excerpts only beside another item.
+    fn names_another_item(
+        &self,
+        place: usize,
+        figure: &Figure,
+        cue: Cue,
+        hits: &[&Term],
+        others: &[&Term],
+    ) -> bool {
+        // The margin of error of a survey is no result.
+        let error = |term: &&Term| term.place.names.iter().any(|name| name.contains("오차"));
+        if hits.iter().all(error) && !self.text.contains("오차") {
+            return true;
+        }
+        // 31억 원 깎였다 stands in the column 증감, and 예산 is the name of another column.
+        let change = |term: &Term| {
+            let names = &term.place.names;
+            term.place.table.is_some()
+                && names.iter().any(|name| re!(r"^(?:증감|증가|감소|변동|변화)").test(name))
+        };
+        let changes: Vec<&Term> = others.iter().filter(|term| change(term)).copied().collect();
+        let others = if matches!(cue, Cue::Change(_)) && hits.iter().any(|hit| change(hit)) {
+            &changes
+        } else {
+            others
+        };
+        // The word after a figure can say anything, so only items in one form are compared.
+        let own = self.vocabulary.shared(&self.places[place].names);
+        let tail = &self.text[figure.range.end..];
+        let form = |term: &Term| term.place.names.len();
+        let one_form = hits.windows(2).all(|pair| form(pair[0]) == form(pair[1]));
+        let alike = || others.iter().filter(|other| one_form && form(hits[0]) == form(other));
+        // 52%인 남성 names its item afterwards.
+        if let Some(noun) = source::noun_after(tail) {
+            return beside_others(self.vocabulary.shared(&[noun.to_owned()]), hits, others.iter());
+        }
+        if beside_others(own, hits, others.iter()) {
+            return true;
+        }
+        let after = source::name_after(tail).map(|(word, _)| self.vocabulary.shared(&[word.to_owned()]));
+        after.is_some_and(|after| beside_others(own | after, hits, alike()))
+    }
+
+    /// Figures that a text uses loosely, so that a note would mostly be wrong.
+    fn is_unsure(&self, figure: &Figure, amount: &Amount) -> bool {
+        let (earlier, tail) = (before(self.text, figure.range.start, 2), &self.text[figure.range.end..]);
+        // 코로나19, 한 명, 1년 새.
+        let name = amount.unit == Unit::Bare && earlier.ends_with(|c| ('가'..='힣').contains(&c));
+        let one = amount.text.starts_with('한')
+            || amount.value == 1.0 && amount.unit.counts() && re!(r"^(?:당|에|마다)").test(tail);
+        let time = matches!(amount.unit, Unit::Months | Unit::Minutes);
+        let clocks =
+            self.sources.iter().flat_map(Source::readings).filter(|r| matches!(r, Reading::Clock(..)));
+        let known = self.dates.len() > 1 || amount.size < 1440.0 && clocks.take(2).count() > 1;
+        let since = time && !known && re!(r"^\s?(?:전|만에|만의|새|사이|뒤|후)").test(tail);
+        let since = since
+            || time
+                && re!(r"^\s?연속").test(tail)
+                && !self.sources.iter().any(|source| source.text.contains("연속"));
+        // A table without its heading: 38억 원 may be 3,800 of (백만원).
+        let headless = amount.unit == Unit::Won
+            && self.terms.iter().map(|term| term.amount).any(|value| {
+                let bare = value.unit == Unit::Bare && value.value >= 100.0;
+                bare && [1e3, 1e4, 1e6, 1e8].iter().any(|size| amount.agrees(value.value * size).is_some())
+            });
+        name || one || time && amount.value == amount.size || since || headless
+    }
+
+    fn date(&self, figure: &Figure, date: &Date, part: Part) -> Answer {
+        let dates = &self.dates;
+        if dates::holds(date, part, dates) || self.is_day_of_report(figure, part) {
+            return Answer::Held;
+        }
+        let named = dates.iter().any(|date| date.get(part).is_some());
+        let (kind, relative) = match part {
+            // 전년 is the year before one that is named, if any is.
+            Part::Year if named => {
+                let earlier = self.sources.iter().any(|source| source.text.contains("전년"));
+                let own = date.get(part).map(|year| year + 1);
+                if earlier && dates.iter().any(|date| date.get(part) == own) {
+                    return Answer::Held;
+                }
+                (0, re!(r"올해|금년|당해|지난해|작년|내년"))
+            }
+            Part::Year => (1, re!(r"올해|금년|당해|지난해|작년|전년|내년")),
+            _ => (2, re!(r"이달|지난달|다음\s?달|전월|당월|이날|당일|전날")),
+        };
+        let said = || self.sources.iter().any(|source| relative.test(&source.text));
+        if *self.relative[kind].get_or_init(said) {
+            return Answer::Held;
+        }
+        Answer::Unsupported(if part == Part::Year && !named { Reason::NoYear } else { Reason::Missing })
+    }
+
+    /// 구는 5일 이렇게 밝혔다: the day of the report is not in its source.
+    fn is_day_of_report(&self, figure: &Figure, part: Part) -> bool {
+        let report =
+            re!(r"(?:밝혔|말했|전했|설명했|강조했|주장했|발표했|알렸|덧붙였|보도했|공개했)(?:다|고|으며)");
+        let earlier = before(self.text, figure.range.start, 12);
+        let alone = !re!(r"\d월\s?$").test(earlier);
+        let after_speaker = re!(r"[은는이가]\s(?:지난\s|오는\s)?(?:\d{1,2}월\s?)?$").test(earlier);
+        matches!(part, Part::Day | Part::Month)
+            && report.test(self.text)
+            && (after_speaker || alone && part == Part::Day)
+    }
+
+    fn clock(&self, minutes: u32, certain: bool) -> Answer {
+        let mut clocks = self.sources.iter().flat_map(Source::readings);
+        let held = clocks.any(|reading| match reading {
+            Reading::Clock(other, sure) if certain && *sure => minutes == *other,
+            Reading::Clock(other, _) => minutes % 720 == other % 720,
+            _ => false,
+        });
+        if held { Answer::Held } else { Answer::Unsupported(Reason::Missing) }
+    }
+
+    /// Whether the excerpts hold a label. `None` when they have none of its kind.
+    fn label(&self, label: &Label) -> Option<bool> {
+        let same = self.sources.iter().flat_map(Source::labels).filter(|other| other.kind == label.kind);
+        let same = same.map(|other| other.number == label.number);
+        // A driver of 67 is in the 60대.
+        let group = label.number.parse::<f64>().ok().filter(|_| label.kind == "연령대");
+        let ages = self.terms.iter().map(|term| term.amount).filter(|amount| amount.unit == Unit::Age);
+        let ages = ages.filter_map(|age| group.map(|from| (from..from + 10.0).contains(&age.value)));
+        same.chain(ages).reduce(|a, b| a || b)
+    }
+
+    /// 9회 beside 제9회.
+    fn is_number_of(&self, amount: &Amount) -> bool {
+        let Some(found) = re!(r"^(\d+)\s?([회차대])$").exec(&amount.text) else { return false };
+        let is = |label: &Label| {
+            Some(label.kind.as_str()) == found.get(2) && Some(label.number.as_str()) == found.get(1)
+        };
+        self.sources.iter().flat_map(Source::labels).any(is)
+    }
+}
+
+/// Whether a value stands only beside other names. For every place of the value there must be
+/// another amount that bears all names shared with that place, and one more of the sentence.
+fn beside_others<'t>(names: u128, hits: &[&Term], others: impl Iterator<Item = &'t &'t Term<'t>>) -> bool {
+    let others = distinct(others.map(|other| other.shared & names));
+    distinct(hits.iter().map(|hit| hit.shared & names))
+        .iter()
+        .all(|here| others.iter().any(|other| other != here && other & here == *here))
+}
+
+/// The dates of all excerpts, each once. A long table repeats its dates.
+fn unique_dates(sources: &[Source]) -> Vec<Date> {
+    let mut seen = BTreeSet::new();
+    let dates = sources.iter().flat_map(|source| source.dates.iter().copied());
+    dates.filter(|date| seen.insert(date.key())).collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn a_note_has_the_names_of_the_page() {
-        let reasons = [Reason::Missing, Reason::Unit, Reason::Label, Reason::OtherItem, Reason::NoYear];
-        assert_eq!(json!(reasons), json!(["missing", "unit", "label", "other-item", "no-year"]));
-        let note = Unsupported { start: 5, end: 8, text: "50명".into(), reason: Reason::Missing };
-        assert_eq!(json!(note), json!({"start": 5, "end": 8, "text": "50명", "reason": "missing"}));
-    }
-}
+mod tests;

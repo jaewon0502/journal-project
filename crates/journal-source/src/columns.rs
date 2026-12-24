@@ -888,7 +888,7 @@ fn row_answers(question: &str, label: &str, value: &str, table_units: &[&str]) -
     let (printed, value) = (nfkc(label), nfkc(value));
     let label = trim(without_unit(&printed));
     let key = without_spaces(label);
-    if !without_spaces(question).contains(&key) {
+    if !without_spaces(question).to_lowercase().contains(&key.to_lowercase()) {
         return false;
     }
     let Some(value) = read_value(&value) else {
@@ -945,7 +945,7 @@ fn is_matrix_question(question: &str, label: &str, unit: Option<&str>) -> bool {
 /// The one row of a matrix that the query names, whatever it asks about the row.
 pub fn find_year_matrix_row(matrix: &YearMatrix, query: &str) -> Option<MatrixRowMatch> {
     let year = matrix_year(matrix, query)?;
-    let text = nfkc(query);
+    let text = nfkc(query).to_lowercase();
     let compared = re!(
         r"\d\s*(?:월|일)|지난주|이듬해|보다(?:는|도|\s|$)|늘[었어난]|줄[었어인]|높아[지졌진]|낮아[지졌진]|올랐|내렸"
     );
@@ -955,7 +955,7 @@ pub fn find_year_matrix_row(matrix: &YearMatrix, query: &str) -> Option<MatrixRo
     let compact = without_spaces(&text);
     let mut mentions = Vec::new();
     for (i, row) in matrix.rows.iter().enumerate() {
-        let name = without_spaces(without_unit(&nfkc(&row.label)));
+        let name = without_spaces(without_unit(&nfkc(&row.label))).to_lowercase();
         if !compact.contains(&name) || re!(r"[\p{L}\p{N}]").match_all(&name).len() < 2 {
             continue;
         }
@@ -1113,7 +1113,7 @@ pub fn change_note(document: &str, query: &str, passage: Passage) -> Option<Chan
         r"^\(?\s*단위\s*:\s*%\s*[/,]\s*(?:\(\s*\)|괄호(?:\s*안)?(?:은|는)?)\s*(?:직전\s*조사\s*대비\s*)?증감(?:폭)?(?:\s*\(\s*%p\s*\))?\s*\)?$",
         "iu"
     );
-    let names: Vec<_> = labels.iter().map(|label| without_spaces(&nfkc(label))).collect();
+    let names: Vec<_> = labels.iter().map(|label| without_spaces(&nfkc(label)).to_lowercase()).collect();
     if !legend.test(trim(&unit))
         || !labels.iter().all(|label| has_letter(label))
         || unique(&names).len() != names.len()
@@ -1170,7 +1170,7 @@ fn mentioned_groups(query: &str, names: &[String]) -> Vec<String> {
     longest_first.sort_by_key(|name| Reverse(length(name)));
     let names: Vec<_> = longest_first.into_iter().map(|name| spaced(name)).collect();
     let headings = Re::new(&format!("{WORD_START}(?:{})", names.join("|")), "u");
-    let query = nfkc(query);
+    let query = nfkc(query).to_lowercase();
     headings.match_all(&query).iter().map(|found| without_spaces(&nfkc(found.all()))).collect()
 }
 
@@ -1437,5 +1437,15 @@ mod tests {
             let grid = ["단위: % / () 증감", "일반\t\t정밀\t", "2023\t2024\t2023\t2024", &row];
             assert_eq!(note(&grid, "2024년 정밀 점검률"), None, "{later}");
         }
+    }
+
+    #[test]
+    fn a_row_name_is_found_in_any_letter_case() {
+        let table = "구분\t2024\t2025\npv 설비\t120\t150\nESS 설비\t30\t45";
+        assert_eq!(matrix_value(table, "2025년 PV 설비는 얼마인가?").as_deref(), Some("150"));
+        assert_eq!(matrix_value(table, "2025년 ess 설비는 얼마인가?").as_deref(), Some("45"));
+        let matrix = parse_year_matrix(table).unwrap();
+        assert_eq!(find_year_matrix_row(&matrix, "2025년 PV 설비 현황").unwrap().row_paragraph, 2);
+        assert_eq!(mentioned_groups("PV 설비 비율", &["pv설비".to_owned()]), ["pv설비"]);
     }
 }

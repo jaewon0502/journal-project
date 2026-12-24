@@ -3,7 +3,7 @@
 //! Locates a printed fiscal table cell using the named row, year, measure and
 //! original unit.
 
-use crate::fiscal::{self, Stage};
+use crate::fiscal::{self, GOVERNMENT_BILL, Stage};
 use crate::js::{Caps, Re, compact, escape, is_space, length, nfkc, trim};
 use crate::re;
 use crate::source::{Row, lines};
@@ -243,9 +243,9 @@ fn heading_stage(text: &str) -> Option<Stage> {
 fn stage_wording(stage: Stage) -> &'static Re {
     match stage {
         Stage::Request => re!(r"(?:부처|기관)?(?:가|에서)?(?:요구|요청)(?:한|했던|액|안)"),
-        Stage::Proposal => re!(
-            r"(?:정부가국회에(?:제출한|낸)|정부가제출한|정부(?:제출|편성)안|정부안|국회제출안|(?:정부)?예산안)"
-        ),
+        Stage::Proposal => re!(format!(
+            r"(?:정부가국회에(?:제출한|낸)|정부가제출한|정부(?:제출|편성)안|{GOVERNMENT_BILL}|국회제출안|(?:정부)?예산안)"
+        )),
         Stage::Approved => re!(
             r"(?:(?:국회|의회)(?:본회의)?|본회의)?(?:에서|가|는)?(?:최종)?(?:확정(?:예산|액|된|한)|의결(?:예산|액|한|된)|통과(?:한|된)|승인(?:한|된|액)|본예산)"
         ),
@@ -399,11 +399,15 @@ struct Question {
 fn question(original: &str) -> Option<Question> {
     let text = nfkc(original);
     if text.contains('\0')
-        || !re!(
-            r"예산|결산|총지출|총수입|일반회계|특별회계|기금|금액|사업비|재정수지|정부\s*안|요구액|확정액|집행|지출액"
+        || !re!(format!(
+            "예산|결산|총지출|총수입|일반회계|특별회계|기금|금액|사업비|재정수지|{GOVERNMENT_BILL}|요구액|확정액|집행|지출액"
+        ))
+        .test(&text)
+        // 의원급 and 한의원 are clinics, and 이유식 is food.
+        || re!(
+            r"(?<![병한과])의원(?!급)|표결|몇\s*(?:명|표|건|일)|누가|누구|언제|날짜|이유(?!식)|왜|이메일|연락처|명단"
         )
         .test(&text)
-        || re!(r"의원|표결|몇\s*(?:명|표|건|일)|누가|누구|언제|날짜|이유|왜|이메일|연락처|명단").test(&text)
     {
         return None;
     }
@@ -1029,7 +1033,7 @@ fn has_fiscal_headings(rows: &[Row]) -> bool {
         return false;
     }
     let lower = next().filter(|cells| cells[0].is_empty() || is_stub(&compact(cells[0])));
-    let fiscal = re!(r"예산|결산|정부\s*안|확정액|요구액|집행액|집행[률율]|지출액");
+    let fiscal = re!(format!("예산|결산|{GOVERNMENT_BILL}|확정액|요구액|집행액|집행[률율]|지출액"));
     top.iter().skip(1).chain(lower.iter().flatten().skip(1)).any(|cell| fiscal.test(cell))
 }
 
@@ -1561,5 +1565,30 @@ mod tests {
         let other = "2025년 달빛 주거 지원 사업의 정부안은 13억 원인가?";
         assert_eq!(compare(other, source), Some(AmountMatch::Incompatible));
         assert_eq!(compare(asked, Source { excerpt: "한 줄", ..source }), None);
+    }
+
+    #[test]
+    fn item_names_can_hold_words_of_other_questions() {
+        let table = "회계연도\t사업명\t정부안(억 원)\t실제 집행액(억 원)\n\
+                     2025\t의원급 의료 지원\t15\t13\n\
+                     2025\t이유식 지원\t9\t8\n\
+                     2025\t정부 안전 점검\t7\t6\n\
+                     2025\t사이버 안전\t5\t4\n\
+                     2025\t마을 도서관\t3\t2";
+        for (name, printed) in [
+            ("의원급 의료 지원", "13"),
+            ("이유식 지원", "8"),
+            ("정부 안전 점검", "6"),
+            ("사이버 안전", "4"),
+            ("마을 도서관", "2"),
+        ] {
+            let query = format!("2025년 {name} 사업의 집행액은 얼마인가?");
+            assert_eq!(value(table, &query).as_deref(), Ok(printed), "{name}");
+        }
+        for query in
+            ["2025년 사이버 안전 예산에 의원 몇 명이 찬성했나?", "2025년 마을 도서관 집행액이 준 이유는?"]
+        {
+            assert_eq!(lookup(table, query), None, "{query}");
+        }
     }
 }

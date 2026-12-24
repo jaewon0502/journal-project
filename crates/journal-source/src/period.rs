@@ -60,7 +60,7 @@ fn months(text: &str) -> Vec<Caps<'_>> {
 
 fn compares(text: &str) -> bool {
     re!(
-        r"대비|비교|전년|전월|전분기|지난해|지난달|전년도|직전|작년|올해|내년|증가|감소|증감|상승|하락|늘었|줄었|부터|까지|사이|분기|반기|[~∼～–—]|(?<!\d)\d{1,2}\s*-\s*\d{1,2}\s*월|\d\s*-\s*(?:'|’)?\d{2,4}년"
+        r"대비|비교|전년|전월(?!세)|전분기|지난해|지난달|전년도|직전|(?<![시제])작년|올해|내년|증가|감소|증감|상승|하락|늘었|줄었|부터|까지|사이(?!버|트)|분기|반기|[~∼～–—]|(?<!\d)\d{1,2}\s*-\s*\d{1,2}\s*월|\d\s*-\s*(?:'|’)?\d{2,4}년"
     )
     .test(text)
 }
@@ -519,5 +519,18 @@ mod tests {
         assert_eq!(day_number(2100, 3, 1) - day_number(2100, 2, 1), 28);
         assert_eq!(day_number(2024, 13, 0), day_number(2024, 12, 31));
         assert_eq!(day_number(24, 1, 1), day_number(1924, 1, 1));
+    }
+
+    #[test]
+    fn a_name_can_hold_a_word_of_comparison() {
+        for name in ["사이버 안전 예산", "전월세 지원", "사이트 방문", "제작년도 확인", "시작년도 확인"]
+        {
+            let period = requested_period(&format!("2025년 {name}"));
+            assert_eq!(period.map(|period| period.year).as_deref(), Some("2025"), "{name}");
+        }
+        for query in ["2025년 전월보다", "2025년과 그 사이의 지수", "2025년 지수는 작년보다"]
+        {
+            assert_eq!(requested_period(query), None, "{query}");
+        }
     }
 }

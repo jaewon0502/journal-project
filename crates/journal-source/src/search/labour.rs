@@ -8,7 +8,7 @@ use crate::re;
 mod counts;
 mod years;
 
-pub(super) use counts::annual_counts;
+pub(super) use counts::{annual_counts, is_from_accepted_pdf};
 pub(super) use years::annual_rows;
 
 const RATE_NAME: &str = "경제활동참가율|고용률|실업률";
