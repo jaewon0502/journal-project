@@ -275,44 +275,74 @@ impl<'a> Goal<'a> {
         if any { Step::Unsure } else { Step::None }
     }
 
-    /// 위험비 0.80: the risk is 20% lower. Only a sentence that tells of a fall can mean that.
+    /// 위험비 0.80: the risk is 20% lower. Only a sentence that tells of the fall of a risk can mean
+    /// that, and among several ratios only the one whose item it names.
     fn lower_risk(&self, cue: Cue, near: bool) -> Step {
-        let ratios = self.terms.iter().filter(|term| term.place.statistic == Statistic::Ratio);
-        let ratios = ratios.filter(|term| term.amount.unit == Unit::Bare && term.amount.value < 1.0);
-        let ratios: Terms = ratios.filter(|_| self.tells_of_a_fall(cue, near)).collect();
-        // 입원 0.80 is the ratio of another item than 사망 위험.
-        let mut fits = Fits::default();
-        for ratio in self.named(&ratios, u128::MAX) {
-            let how = || format!("1 - {}", ratio.text());
-            fits.add(self.is(100.0 * (1.0 - ratio.amount.value), how), true);
-        }
-        fits.settle()
+        let Some(item) = self.lower_risk_of(cue, near) else { return Step::None };
+        let ratios: Terms = self.terms.iter().filter(|term| self.is_ratio(term)).collect();
+        // 위험비 stands beside every ratio, so 위험 names none of them.
+        let common = ["위험비", "발생률비", "상대위험도", "비교위험도"].map(str::to_owned);
+        let item = self.vocabulary.shared(&words(&item, 0..item.len(), &[], true));
+        let item = item & !self.vocabulary.shared(&common);
+        let one = |terms: &[&'a Term<'a>]| {
+            let first = *terms.first()?;
+            terms.iter().all(|term| term.amount.value == first.amount.value).then_some(first)
+        };
+        let sets = largest(ratios.iter().map(|ratio| ratio.shared & item));
+        let named: Terms =
+            ratios.iter().copied().filter(|ratio| sets.contains(&(ratio.shared & item))).collect();
+        let ratio = one(&ratios).or_else(|| one(&named).filter(|ratio| ratio.shared & item != 0));
+        let how = |ratio: &'a Term<'a>| {
+            self.is(100.0 * (1.0 - ratio.amount.value), || format!("1 - {}", ratio.text()))
+        };
+        ratio.filter(|ratio| ratio.amount.value < 1.0).and_then(how).map_or(Step::None, Step::Found)
     }
 
-    /// Whether the figure says how much a risk fell: 20% 낮췄다, 20%의 사망 위험 감소, 예방 효과는 20%.
-    /// 사망률은 20%였다, 환자의 20%가 and 위험이 20% 커졌다 do not.
-    fn tells_of_a_fall(&self, cue: Cue, near: bool) -> bool {
-        // What else can fall is no risk, and a lower 생존율 is the opposite.
-        let other = re!(
-            r"(?:생존|완치|회복|비용|가격|약값|매출|예산|점유|체중|몸무게|혈압|혈당|콜레스테롤|기간|시간|점수)[가-힣]*(?:\s[가-힣]+)?[은는이가을를도]\s?(?:약\s|최대\s|평균\s)?$"
-        );
+    /// Whether an amount is a ratio of risks. In hazard ratios of 0.70 (0.54-0.92) for stroke and 0.95
+    /// (0.80-1.13) for cancer the name stands beside the first one only.
+    fn is_ratio(&self, term: &Term) -> bool {
+        let next = self.sources[term.source].places.get(term.figure + 1).map(|place| place.statistic);
+        let has_interval = term.amount.step < 1.0 && next == Some(Statistic::Uncertainty);
+        term.amount.unit == Unit::Bare
+            && (term.place.statistic == Statistic::Ratio
+                || term.place.statistic == Statistic::No && has_interval)
+    }
+
+    /// The words that name the risk, if the figure says how much it fell: 사망 위험을 20% 낮췄다, 20%의
+    /// 사망 위험 감소, 예방 효과는 20%. 통증이 20% 줄었다 tells of no risk, and 사망률은 20%였다 of no fall.
+    fn lower_risk_of(&self, cue: Cue, near: bool) -> Option<String> {
+        const RISK: &str = r"(?:위험|(?<!(?:매출|비용|수익|소득)\s?)발생|발병|사망|재발|입원|감염)(?:\s?위험)?(?:도|성|률|율)?";
+        const FALL: &str = "(?:낮|줄[이인어었여였]|감소|떨어)";
+        const ABOUT: &str = r"^(?:나|이나)?(?:\s?(?:가량|정도|쯤|가까이|이상|넘게))?";
+        const WORDS: &str = r"(?:(?!커|높|뛰|늘)[가-힣]+(?<![은는이가을를의에서로도고])\s){0,3}";
         // 환자의 20%가 are a share, and 사망률이 20%로 or 20%까지 떨어졌다 ends there.
         let level = re!(r"^(?:[은는가]\s|으?로(?![가-힣]))").test(self.tail)
             || self.tail.starts_with("까지") && !re!(r"[을를]\s?(?:약\s|최대\s)?$").test(self.gap);
-        if level || other.test(self.gap) {
-            return false;
+        if level {
+            return None;
         }
-        if let (true, Cue::Change(Some(up)) | Cue::Compare(Some(up))) = (near, cue) {
-            return !up;
+        // 신약은 | 심부전 입원을
+        let from = |start: usize| {
+            let topics = re!(r"[은는이가]\s").match_all(&self.gap[..start]);
+            &self.gap[topics.last().map_or(0, |topic| topic.end())..]
+        };
+        let after =
+            re!(format!(r"{ABOUT}\s(?:덜|적게)\s{RISK}|{ABOUT}\s예방[하했한할]|^의\s{WORDS}{RISK}\s{FALL}"));
+        if let Some(found) = after.exec(self.tail) {
+            let last = self.gap.trim_end().rfind(' ').unwrap_or(0);
+            return Some(format!("{} {}", from(last), found.all()));
         }
-        const FALL: &str = "(?:낮|줄[이인어었여였]|감소|떨어|예방|막[아았는은]|적게|덜)";
-        let before = re!(format!(
-            r"{FALL}[가-힣]*\s?(?:효과|효능|폭|정도|비율|율|률)[은는이가도]?\s?(?:약|최대|평균|무려)?\s?$"
+        let rate = re!(format!(
+            r"(?:{RISK}\s?(?:감소|억제)|예방)\s?(?:효과|효능|폭|정도|비율|율|률)[은는이가도]\s(?:약|최대|평균|무려)?\s?$"
         ));
-        let after = re!(format!(
-            r"^(?:의|나|이나)?(?:\s?(?:가량|정도|쯤|가까이|이상|넘게))?\s(?:(?!커|높|뛰|늘)[가-힣]+(?<![은는이가에서로도고])\s){{0,3}}{FALL}"
-        ));
-        before.test(self.gap) || after.test(self.tail)
+        // Between the risk and the figure stands nothing else that can fall: 위험이 큰 환자의 통증이 20%.
+        let risk = re!(format!(r"{RISK}[은는이가을를도]\s(?:[가-힣]+(?<![은는이가을를도의])\s){{0,4}}$"));
+        let falls = || match cue {
+            Cue::Change(Some(up)) | Cue::Compare(Some(up)) if near => !up,
+            _ => re!(format!(r"{ABOUT}\s{WORDS}{FALL}")).test(self.tail),
+        };
+        let found = rate.exec(self.gap).or_else(|| risk.exec(self.gap).filter(|_| falls()))?;
+        Some(from(found.start()).to_owned())
     }
 
     /// A share, or a change in percent: (new - old) ÷ old.

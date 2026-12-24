@@ -273,10 +273,14 @@ impl<'a> Comparison<'a> {
                 None => {}
             }
         }
-        // The rival of a ratio of risks is another ratio, and not the 95% of its interval.
-        if let Some(kind) = hits.first().map(|hit| hit.place.statistic).filter(|kind| *kind != Statistic::No)
-        {
-            others.retain(|other| other.place.statistic == kind);
+        // The 95% beside a ratio of risks is no rival of it. The result is one of an end of its
+        // interval, unless the sentence tells of the interval too.
+        match hits.first().map(|hit| hit.place.statistic) {
+            Some(Statistic::Ratio) => others.retain(|other| other.place.statistic != Statistic::Uncertainty),
+            Some(Statistic::Uncertainty) if statistics::tells_of_an_interval(self.text, &figure.range) => {
+                others.retain(|other| other.place.statistic == Statistic::Uncertainty)
+            }
+            _ => {}
         }
         if let Some(how) = shown {
             return match how {

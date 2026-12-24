@@ -1,11 +1,11 @@
 //! Finds the one statement of a speaker that evidence can contradict.
 
-use super::stated::{ends_in_no_fact, feels, meant, names_what_something_is, states_something};
-use super::telling::{ATTACHED, Telling, reports};
+use super::stated::{ends_in_no_fact, feels, meant, names_a_figure, states_something};
+use super::telling::{ATTACHED, Telling, names_the_speech, reports};
 use super::{SpeechScope, only_reports, quotations};
 use crate::reading::{Kind, Place, read};
 use crate::study;
-use crate::wording::{PRESENT, assessment_word, attributed, duty, has_assessment, last_word};
+use crate::wording::{PAST, PRESENT, assessment_word, attributed, duty, has_assessment, last_word};
 use journal_source::js::{Caps, Re, trim};
 use journal_source::re;
 
@@ -92,11 +92,19 @@ fn affirmed_assertion<'t>(
     let telling = Telling::read(text);
     let ending = &text[telling.ending.clone()];
     if !affirms(ending) {
+        // “…”고 익명을 요구한 간부는 말했다: how the article describes the speaker is no reason.
+        let described =
+            re!(format!(r"^({ATTACHED}?)\s.*?[{}]\s(?=(?:\S+\s){{0,3}}?\S+[은는이가]\s)", *PRESENT));
+        let plain = described.replace_first(ending, |found| format!("{} ", found.get(1).unwrap_or_default()));
+        if plain != ending && affirms(&plain) {
+            return Err(None);
+        }
         return named(&re!(format!(r"^{ATTACHED}\s*")).remove_first(ending));
     }
-    // `Telling` counts an ending with one of our own verbs among the words of the article.
-    if let Some(own) = telling.beside.iter().find(|own| **own != telling.ending) {
-        return named(&text[own.clone()]);
+    // `Telling` counts an ending with one of our own verbs among the words of the article. The other
+    // words stand before the statement and do not change it, so they are never named as the reason.
+    if telling.beside.iter().any(|own| *own != telling.ending && !only_leads(&text[own.clone()])) {
+        return Err(None);
     }
     let assertion = if quoted {
         let quotes = quotations(text);
@@ -131,7 +139,7 @@ fn affirmed_assertion<'t>(
         if ends_in_no_fact(assertion, ending) {
             return named(ending_of(assertion));
         }
-        if !(quoted && names_what_something_is(assertion, ending)) {
+        if !(quoted && names_a_figure(assertion, ending)) {
             return Err(None);
         }
     }
@@ -159,8 +167,41 @@ fn affirmed_assertion<'t>(
     if scope.all_nonfactual || scope.frame_fact { Err(None) } else { Ok(assertion) }
 }
 
+/// Words that join a sentence to the one before it. `Telling` takes some of them for verbs.
+fn without_connectives(words: &str) -> String {
+    re!(
+        r"(?<!\S)(?:하지만|그렇지만|그러나|그런데도?|그러면서도?|그러자|그럼에도|그래서|그러므로|그리고|또한?|아울러|이어서?|더불어|나아가|게다가|대신|반면|반대로|다만|한편|이에|따라서|특히|결국|끝으로|마지막으로)[,，]?(?=\s)"
+    )
+    .remove_all(words)
+}
+
+/// Whether the words before a statement only lead to it: a connective, the time, the place and the
+/// speaker, whom a clause can describe, as in 익명을 요구한 간부는. 말했다 takes the same words.
+fn only_leads(words: &str) -> bool {
+    let words = without_connectives(words);
+    if names_the_speech(&words) {
+        return true;
+    }
+    // Another subject, or an act that is over, tells more than who speaks: 창고가 무너진 자리에서, 국장을
+    // 해임하며, 표결이 끝난 뒤.
+    let tells =
+        re!(format!(r"[은는이가][,，]?$|[{}]|(?:며|면서|고|자|서|뒤|후|직후|지만|는데)[,，]?$", *PAST));
+    let describes = re!(format!(r"[{}]$", *PRESENT));
+    let speaker = re!(r"[가-힣A-Za-z\d)](?:은|는|이|가|께서|께서는)[,，]?$");
+    let parts: Vec<&str> = words.split_whitespace().take(40).collect();
+    let is_described = |at: usize| {
+        let (clause, own) = parts.split_at(at);
+        clause
+            .split_last()
+            .is_some_and(|(verb, before)| describes.test(verb) && !before.iter().any(|word| tells.test(word)))
+            && names_the_speech(&own.join(" "))
+    };
+    parts.last().is_some_and(|last| speaker.test(last)) && (1..parts.len()).any(is_described)
+}
+
 /// Whether the words after a statement only report it and affirm it. A demand does not.
 fn affirms(ending: &str) -> bool {
+    let ending = &without_connectives(ending);
     // 정부를, 정부의 대응을: whom the speaker attacks with the statement. 말한 장관을 비판했다 is about the
     // words of the minister, so 말한 stays and `reports` refuses it.
     let target = re!(
@@ -326,6 +367,37 @@ mod tests {
         ] {
             assert_eq!(claim(text).as_deref(), Some(said), "{text}");
         }
+        // The words that lead to the statement take nothing from it.
+        for speaker in [
+            "하지만 그는",
+            "그러면서 그는",
+            "또한 그는",
+            "아울러 박 의원은",
+            "대신 그는",
+            "그리고 그는",
+            "끝으로 그는",
+            "반면 야당은",
+            "익명을 요구한 간부는",
+            "회의에 참석한 위원은",
+            "사고를 목격한 이씨는",
+            "3선을 지낸 박 전 의원은",
+            "당시 근무했던 간호사는",
+            "하지만 토론회에 나온 정 교수는",
+        ] {
+            for verb in ["비판했다", "지적했다", "했다", "썼다", "말했다"] {
+                let text = format!("{speaker} “{said}”고 {verb}.");
+                assert_eq!(claim(&text).as_deref(), Some(said), "{text}");
+                let text = format!("{speaker} {said}고 {verb}.");
+                assert_eq!(claim(&text).as_deref(), Some(&*text), "{text}");
+            }
+        }
+        for text in [
+            "박 의원은 “청년 실업률이 7%까지 올랐다”며 또한 강조했다.",
+            "현장을 찾은 정 대변인은 “청년 실업률이 7%까지 올랐다”고 지적했다.",
+            "조합을 이끄는 최 위원장은 “청년 실업률이 7%까지 올랐다”고 했다.",
+        ] {
+            assert_eq!(claim(text).as_deref(), Some(said));
+        }
         // A present state needs somebody or something that it tells of.
         for said in
             ["정부는 책임을 회피하고 있다", "돈을 받지 않았다", "밤마다 악취가 난다", "담당자가 한 명도 없다"]
@@ -336,21 +408,15 @@ mod tests {
     }
 
     #[test]
-    fn a_noun_after_its_subject_is_a_statement() {
+    fn a_figure_after_its_subject_is_a_statement() {
         for said in [
             "우리 수출은 세계 6위",
-            "사고 원인은 과속",
             "주민 90%가 60대 이상",
             "이 다리는 전국 최초",
-            // These nouns end like a particle or a verb.
             "우리 시 재정자립도는 전국 최고",
             "지난해 회사는 적자",
             "공단은 5년 연속 흑자",
-            "사망 원인은 교통사고",
-            "사고 원인은 과로",
-            "청년 셋 중 하나가 실업자",
             "이 도로는 왕복 4차로",
-            "직원이 두 명뿐",
             // A count of votes is no stance of the speaker.
             "주민 90%가 찬성",
             "응답자 절반이 반대",
@@ -358,6 +424,21 @@ mod tests {
             for ending in ["이라고 말했다", "라며 비판했다"] {
                 let text = format!("장관은 “{said}”{ending}.");
                 assert_eq!(claim(&text).as_deref(), Some(said), "{text}");
+            }
+        }
+        // Another noun can end a demand, a doubt or a judgment.
+        for said in [
+            "회사가 먼저 사과할 일",
+            "이제는 국회가 나설 때",
+            "도대체 대책이 있기는 한지 의문",
+            "이건 정치가 아니라 코미디",
+            "상대 공약은 헛소리",
+            "5년째 이어진 이 사업은 코미디",
+            "우리 목표는 세계 1위",
+        ] {
+            for ending in ["이라고 말했다", "라고 했다", "라며 비판했다"] {
+                let text = format!("장관은 “{said}”{ending}.");
+                assert_eq!((claim(&text), &*stopped_by(&text)), (None, ""), "{text}");
             }
         }
     }
@@ -409,6 +490,11 @@ mod tests {
             ("의원은 “실업률이 7%까지 올랐다”고 말한 장관을 비판했다.", "말한 장관을 비판했다"),
             ("의원은 “실업률이 7%까지 올랐다”고 한 장관을 비판했다.", "한 장관을 비판했다"),
             ("참여자는 50명이다.", ""),
+            // The words before a statement are no reason that a refusal can name.
+            ("시장은 창고가 무너진 자리에서 “실업률이 7%까지 올랐다”고 비판했다.", ""),
+            ("국장을 해임하며 시장은 “실업률이 7%까지 올랐다”고 비판했다.", ""),
+            ("현장을 찾은 정 대변인은 실업률이 7%까지 올랐다고 비판했다.", ""),
+            ("“실업률이 7%까지 올랐다”고 익명을 요구한 간부는 비판했다.", ""),
         ] {
             assert_eq!((claim(text), &*stopped_by(text)), (None, words), "{text}");
         }

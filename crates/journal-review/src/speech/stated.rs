@@ -61,9 +61,27 @@ pub(super) fn states_something(assertion: &str) -> bool {
         }
 }
 
-/// Whether a quotation leaves out the copula after its subject: “우리 수출은 세계 6위”라고.
-pub(super) fn names_what_something_is(assertion: &str, ending: &str) -> bool {
-    re!(r"^이?라(?:고|며|면서)").test(ending) && re!(r"[가-힣A-Za-z\d)%](?:은|는|이|가)\s+\S").test(assertion)
+/// Whether a quotation leaves out the copula after a figure, a rank or a count of votes: “우리 수출은
+/// 세계 6위”라고. Other nouns can hold a demand or a judgment (사과할 일, 코미디), so they are left out.
+pub(super) fn names_a_figure(assertion: &str, ending: &str) -> bool {
+    let mut words = assertion.split_whitespace().rev();
+    let (last, before) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+    let has_figure = |word: &str| word.contains(|c: char| c.is_ascii_digit());
+    let figure = has_figure(last)
+        || re!(r"^(?:이상|이하|미만|초과|안팎|가량|정도)$").test(last) && has_figure(before)
+        || re!(r"^최(?:초|고|저|대|소|다)$").test(last)
+            && re!(r"^(?:전국|세계|국내|아시아|역대|사상)$").test(before)
+        || re!(r"^(?:적자|흑자)$").test(last);
+    re!(r"^이?라(?:고|며|면서)").test(ending)
+        && (figure && re!(r"(?<!목표|꿈)[은는이가]\s").test(assertion) || counts_votes(assertion))
+}
+
+/// 주민 90%가 찬성 is a count, and 우리는 반대 is a stance.
+fn counts_votes(assertion: &str) -> bool {
+    let counted = re!(
+        r"(?:\d\S*|절반|과반|전원|다수|대부분|일부|모두)(?:\s\S+)?[은는이가]?\s(?:\S+\s)?(?:반대|찬성|지지|거부|몫)$"
+    );
+    re!(r"(?:반대|찬성|지지|거부|몫)$").test(last_word(assertion)) && counted.test(assertion)
 }
 
 /// Whether the last word asks or demands (늘리자, 어디 있었나), or is a noun for a stance, a plan or a
@@ -79,9 +97,5 @@ pub(super) fn ends_in_no_fact(assertion: &str, ending: &str) -> bool {
     let stance = re!(
         r"(?:반대|찬성|지지|거부|몫|유감|우려|기대|환영|약속|요구|촉구|각오|입장|생각|뜻|바람|희망|목표|계획|방침|예정|전망|예상|필요|당연|책임|의무|과제|차례|우선|먼저|순서|도리|대화|결단|듯)$"
     );
-    // 주민 90%가 찬성 is a count, and 우리는 반대 is a stance.
-    let counted = re!(
-        r"(?:\d\S*|절반|과반|전원|다수|대부분|일부|모두)(?:\s\S+)?[은는이가]?\s(?:\S+\s)?(?:반대|찬성|지지|거부|몫)$"
-    );
-    !ending.starts_with("이라") && asks.test(last) || stance.test(last) && !counted.test(assertion)
+    !ending.starts_with("이라") && asks.test(last) || stance.test(last) && !counts_votes(assertion)
 }

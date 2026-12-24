@@ -306,7 +306,9 @@ impl Reader<'_> {
             if self.text[at..end].contains(',') {
                 return Some(self.add(at, end, &number, Unit::Thing, 1.0));
             }
-            let label = Label { kind: label_kind(word), number: self.text[at..end].to_owned() };
+            // 18²학급: the note number is no part of the label.
+            let digits = self.text[at..end].trim_end_matches(|c: char| !c.is_ascii_digit());
+            let label = Label { kind: label_kind(word), number: digits.to_owned() };
             return self.push(at..end + word.len().min(label.kind.len()), Reading::Label(label));
         }
         let year = plain && self.text[at..end].len() == 4 && (1900.0..=2100.0).contains(&number.value);
@@ -456,7 +458,7 @@ impl Reader<'_> {
         }
     }
     fn push_amount(&mut self, range: Range<usize>, mut amount: Amount) {
-        amount.text = self.text[range.clone()].to_owned();
+        amount.text = re!(r"(?<=[\d천백십만억조])[⁰¹²³⁴-⁹⁽⁾]+").remove_all(&self.text[range.clone()]);
         self.figures.push(Figure { range, readings: vec![Reading::Amount(amount)] });
     }
 
@@ -756,7 +758,9 @@ fn scale_words(text: &str, at: usize) -> (&str, usize) {
     }) else {
         return ("", at);
     };
-    (words.get(1).unwrap_or_default(), at + words.end())
+    let end = at + words.end();
+    let note = re!(r"^[⁰¹²³⁴-⁹⁽⁾]{1,4}(?=\s?[가-힣\d])").exec(after(text, end, 6));
+    (words.get(1).unwrap_or_default(), end + note.map_or(0, |note| note.end()))
 }
 
 /// The digits at `at`: their value, the size of the last one and their end.
@@ -769,7 +773,19 @@ fn printed(text: &str, at: usize) -> Option<(f64, f64, usize)> {
         return None;
     }
     let value = found.all().replace(',', "").parse().ok()?;
-    Some((value, journal_source::js::decimal_step(decimals), at + found.end()))
+    let end = at + found.end();
+    Some((value, journal_source::js::decimal_step(decimals), end + note(text, end)))
+}
+
+/// The length of the raised number of a note between a figure and its unit: 71⁴억 원, 320¹⁾명. 10⁶ is a
+/// power, except before a scale with its unit, 10³만 명.
+fn note(text: &str, at: usize) -> usize {
+    let note = re!(r"^(?:(?:⁽?[⁰¹²³⁴-⁹]{1,2}⁾)+|([¹²³⁴-⁹][⁰¹²³⁴-⁹]?))(?=\s?[가-힣%％])(?!\s?[년월일시분])");
+    let Some(note) = note.exec(after(text, at, 12)) else { return 0 };
+    let scaled = re!(r"^\s?[천백십]?[만억조]\s?(?:여\s?)?(?:원|명|개|건|곳|대|가구|달러|톤)");
+    let power = re!(r"[×*·xX]\s?10$").test(before(text, at, 4))
+        || re!(r"(?<![\d.,])10$").test(before(text, at, 3)) && !scaled.test(note.rest());
+    if note.get(1).is_some() && power { 0 } else { note.end() }
 }
 
 #[cfg(test)]

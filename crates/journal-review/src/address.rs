@@ -229,7 +229,15 @@ fn archived_page(url: &Url) -> Option<Url> {
         host if re!(r"^archive\.(?:ph|today|is|li|fo|md|vn)$").test(host) => re!(r"\/(https?:.+)$"),
         _ => return None,
     };
-    let page = page.exec(url.path())?.get(1)?.to_owned();
+    let encoded = re!(r"^\/web\/[\d*][\w*]*\/https?%3A", "iu").test(url.path());
+    let path = if encoded {
+        // A path has no fields, so the signs of a form stand for themselves.
+        let plain = url.path().replace('&', "%26").replace('=', "%3D").replace('+', "%2B");
+        form_urlencoded::parse(plain.as_bytes()).next()?.0.into_owned()
+    } else {
+        url.path().to_owned()
+    };
+    let page = page.exec(&path)?.get(1)?.to_owned();
     let scheme = if re!(r"^https?:").test(&page) { "" } else { "http://" };
     let page = format!("{scheme}{page}{}{}", quirks::search(url), quirks::hash(url));
     Url::parse(&page).ok().filter(is_public_web)
@@ -297,6 +305,7 @@ mod tests {
             "https://web.archive.org/web/20261202/https:/a.example/view/9?docId=1",
             "https://web.archive.org/web/20261202/a.example/view/9?docId=1",
             "https://web.archive.org/web/https://a.example/view/9?docId=1",
+            "https://web.archive.org/web/20261202/https%3A%2F%2Fa.example%2Fview%2F9%3FdocId%3D1",
             "https://archive.ph/20261202093000/https://a.example/view/9?docId=1",
             "https://archive.today/2026.12.02-093000/https://a.example/view/9?docId=1",
             "https://archive.is/newest/https://a.example/view/9?docId=1",
@@ -311,6 +320,9 @@ mod tests {
         let kept = |page: &str| address(&format!("https://web.archive.org/web/20261202/{page}"));
         assert_ne!(kept("https://a.example/1"), kept("https://a.example/2"));
         assert_ne!(kept("https://a.example/v?docId=1"), kept("https://a.example/v?docId=2"));
+        // Half encoded, with signs that part the fields of a form.
+        assert_eq!(kept("https%3A%2F%2Fa.example%2Fview=3"), address("https://a.example/view=3"));
+        assert_eq!(kept("https%3A%2F%2Fa.example%2Fa+b&c"), address("https://a.example/a+b&c"));
         // A short address does not say which page it keeps, and other pages of an archive keep none.
         for (url, own) in [
             ("https://archive.ph/AbC12", "archive.ph/AbC12"),

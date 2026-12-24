@@ -150,7 +150,7 @@ fn subjects(words: &str) -> usize {
 }
 
 /// Whether the words only name the speaker, the time, and the place or occasion of the speech.
-fn names_the_speech(words: &str) -> bool {
+pub(super) fn names_the_speech(words: &str) -> bool {
     // (가온=새봄뉴스), 의원(45). A note in brackets can hold an event, so it has no space or past tense.
     let note = re!(format!(r"\((?:(?![{}])[^()\s])*\)", *PAST));
     let occasion = re!(

@@ -3,7 +3,7 @@
 
 use super::parse::{Figure, lines, read, within};
 use super::source::{Place, ruled_cells};
-use journal_source::js::{Re, after};
+use journal_source::js::{Caps, Re, after, before};
 use journal_source::re;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -88,6 +88,30 @@ pub(super) fn mark(text: &str, figures: &mut [Figure], places: &mut [Place]) {
             }
         }
     }
+}
+
+/// Whether a sentence writes a figure as an end of a range or speaks of an interval: 최대 25.0점,
+/// 21.8~25.0점, 신뢰구간의 상한은 25.0점. 평균은 25.0점이다 tells of a result.
+pub(super) fn tells_of_an_interval(sentence: &str, figure: &Range<usize>) -> bool {
+    let named = re!(format!(
+        r"{}|신뢰\s?수준|(?:오차|추정|예측)\s?(?:구간|범위)|(?<![가-힣])(?:하한|상한)(?=[은이]\s|값|\s?\d)|유의\s?(?:확률|수준)|(?<![A-Za-z])[Pp]\s?(?:값|[=<>≤≥])",
+        *INTERVAL
+    ));
+    let limit = re!(r"(?:최소|최대|적게는|많게는|적으면|많으면)\s(?:약\s?)?$");
+    // A text without an end can be long, and each of its figures asks.
+    let around = |units: usize| {
+        let start = figure.start - before(sentence, figure.start, units).len();
+        (start, &sentence[start..figure.end + after(sentence, figure.end, units).len()])
+    };
+    let (start, near) = around(30);
+    // The comma of 4,310 parts no range.
+    let is_end = |ends: &Caps| {
+        (start + ends.start()..start + ends.end()).contains(&figure.start)
+            && !re!(r"^[\d.]+,[\d.,]+$").test(ends.all())
+    };
+    limit.test(before(sentence, figure.start, 12))
+        || re!(*ENDS).match_all(near).iter().any(is_end)
+        || named.test(around(200).1)
 }
 
 /// The figures of a table by the names in its header, 위험비 | 95% 신뢰구간, or in the first cell of

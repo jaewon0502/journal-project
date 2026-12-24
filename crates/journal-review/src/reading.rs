@@ -14,11 +14,10 @@ use crate::segments::subjects_of;
 use crate::speech::SpeechScope;
 use crate::triage::{makes_a_thing_known, quoted_names, reports_speech};
 use crate::wording::{
-    FUTURE, PAST, PRESENT, accuses, amount, came_about, duty, ends_in_an_official_act,
-    ends_in_value_judgment, event_fact, forecast, has_assessment, is_office, judges, last_word,
-    names_somebody, quantitative,
+    FUTURE, PAST, accuses, amount, came_about, duty, ends_in_an_official_act, ends_in_value_judgment,
+    event_fact, forecast, has_assessment, is_office, judges, names_somebody, quantitative,
 };
-use journal_source::js::{Caps, Re, trim, trim_start};
+use journal_source::js::{Caps, trim, trim_start};
 use journal_source::re;
 use std::ops::Range;
 
@@ -169,160 +168,6 @@ pub(crate) fn tells_on_others(text: &str) -> bool {
         }
     }
     false
-}
-
-/// Whether the article's own words only judge a matter, demand something or ask, so that they can
-/// be an opinion although they hold a figure or an event. What the lists do not know is no opinion.
-pub(crate) fn weighs_a_matter(text: &str) -> bool {
-    // 대통령(오른쪽)이, 위원장 측이
-    let text = &re!(r"\([^()]*\)|\s?측(?=[은이도])").remove_all(text);
-    let clauses = read(text).clauses;
-    let Some((last, before)) = clauses.split_last() else { return false };
-    let words = |clause: &Clause| {
-        text[clause.range.clone()].trim_end_matches(|c: char| !c.is_alphanumeric()).to_owned()
-    };
-    before.iter().all(|clause| clause.kind != Kind::Factual)
-        && ends_in_an_opinion(&words(last))
-        && !clauses.iter().any(|clause| tells_on_somebody(&words(clause)))
-}
-
-fn ends_in_an_opinion(words: &str) -> bool {
-    let asks = re!(format!(r"(?:느냐|는가|[{}]가|[일할될]까|나요|습니까|[는했]냐|[{}]나)$", *PRESENT, *PAST));
-    let adjective =
-        re!(r"(?:[하프크늦작많적높낮깊얕짧길]|지\s?않)다$|(?:컸|늦었|낡았|높았|낮았|많았|짧았|길었)다$");
-    // 22명 많다 and 평균보다 높다 are records.
-    let measured = re!(
-        r"\d\S*(?<![은는이가])(?:\s\S+(?<![은는이가]))?\s+(?:더\s+)?\S+다$|보다(?:\s\S+)?\s+(?:더\s+)?\S+다$"
-    );
-    // 사망자 3명은 병원의 잘못이다 blames somebody, so `gives_a_verdict` does not know these.
-    let blame = re!(
-        r"(?:^|\s)(?:실수|잘못|착각|오판|실패|꼼수|자업자득|봉|큰돈|핵심|본질|관건|위기|시작|출발점|해법|정답)(?:이|이었|였)?다$"
-    );
-    // The same idioms are statements where they name somebody: 돈은 시장의 것이 아니다.
-    let idiom = re!(
-        r"수\s없다$|(?:게|것)(?:[은이]|은\s)?\s아니다$|(?:중요|필요|시급|아쉬|안타까|부끄러)[가-힣]*\s(?:것|건|점|일)[은는이]\s(?:\S+\s){0,6}\S+(?<![있없]|는|한)다$"
-    );
-    gives_a_verdict(words)
-        || asks.test(words)
-        || blame.test(words)
-        || idiom.test(words)
-        || re!(format!(r"{WEIGHED}\s\S+다$")).test(words)
-        || adjective.test(words) && !measured.test(words) && !guesses(words)
-}
-
-/// Whether a clause names a person, a firm or money and is no plain judgment, or tells an act beside
-/// its judgment: 김 씨는 상습범이다, 공금 3억 원은 어디로 갔나, 조카를 채용한 이사장은 뻔뻔하다.
-fn tells_on_somebody(words: &str) -> bool {
-    let particle = re!(r"(?:에게서?|한테서?|에서?|으?로|[의께과와이가은는을를도만])$");
-    let person = |word: &str| {
-        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
-        let noun = particle.exec(word).map_or(word, |end| &word[..end.start()]);
-        // 남의 일 and 5억 원 name nobody, and 참여자 are counted.
-        let names = |noun: &str| {
-            // 체포된 김 씨는, 그는, 노조 집행부는
-            let alone = re!(r"^(?:씨|그|그녀|누|누구)$|(?:집행부|지도부)$").test(noun);
-            (alone || noun.chars().count() > 1 && names_somebody(noun))
-                && !is_office(noun)
-                // 인상적인 연설 and 줄인 예산
-                && !re!(r"적인$|^줄인$").test(noun)
-                && !counted_people().test(noun)
-                && !re!(r"[\d천만억조]원$").test(noun)
-        };
-        names(word) || names(noun)
-    };
-    let money = re!(
-        r"(?<![가-힣])(?:돈|공금|기금|자금|혈세|세금|봉투|통장|계좌)(?:[이가은는을를의도로에으]|\s|$)|[\d천만억조]\s?원[이은]\s"
-    );
-    let parts: Vec<&str> = words.split_whitespace().collect();
-    // 3억 원이 사라졌다, but not 3억 원은 너무 크다
-    let happens = re!(format!(r"[{}]|[{}]다$|[있없]다$", *PAST, *PRESENT)).test(last_word(words));
-    let named = parts.iter().any(|word| person(word)) || happens && money.test(words);
-    named && !gives_a_verdict(words) || holds_an_act(&parts, person)
-}
-
-/// Whether somebody acts in the words before a judgment: 조카를 채용한 이사장, 봉투를 돌린 선거, 점주는 시급을
-/// 떼고도, 시장은 표결에 불참한 이유를.
-fn holds_an_act(parts: &[&str], person: impl Fn(&str) -> bool) -> bool {
-    let object = re!(r"(?:[을를]|에게서?|한테서?|로부터|[돈원]으로)$");
-    let money = re!(r"^(?:돈|공금|기금|자금|혈세|세금|봉투|통장|계좌)(?:[을를]|으로)$");
-    let modifies = |word: &str| {
-        let other = re!(format!(
-            r"^(?:(?:위|대|관|향|통|비롯)한|[이그저]런|어떤|다른|같은|새로운|오랜|모든|{WEIGHED}|(?:많|적|작|높|낮)은)$|\d|[년원]$"
-        ));
-        re!(format!(r"[{}]$", *PRESENT)).test(word) && subjects_of(word).is_empty() && !other.test(word)
-    };
-    let joins =
-        re!(r"(?:[아어와워려져혀겨켜녀쳐춰줘타돼]|(?<![위통대관향롯더])해|(?<![선보신사광경])고도?)$");
-    // The list of persons cannot hold every trade, so only a word for a matter is none.
-    let thing = re!(
-        r"(?:[%％원년월일]|법|법안|조례|조항|정책|제도|사업|계획|행정|정치|경제|물가|세금|요금|예산|시간|세월|말|발언|태도|결과|현실|사태|논란|위기|소식|이유|것|게|시대|민심|여론|공약|대책)$"
-    );
-    let subject_at = |test: &dyn Fn(&str) -> bool| {
-        parts.iter().position(|word| {
-            re!(r"(?:[은는이가]|께서)$").exec(word).is_some_and(|end| test(&word[..end.start()]))
-        })
-    };
-    let then = |at: Option<usize>, verb: &dyn Fn(&str) -> bool| {
-        at.is_some_and(|at| parts[at + 1..parts.len().max(at + 2) - 1].iter().any(|word| verb(word)))
-    };
-    // 의회가 통과시킨 조례 is the act of an office, and 구청은 3년간 숨겨 온 사실을 is one that it hides.
-    if then(subject_at(&|noun| person(noun)), &|word| modifies(word) || joins.test(word))
-        || then(subject_at(&|noun| is_office(noun)), &|word| joins.test(word))
-    {
-        return true;
-    }
-    (0..parts.len()).filter(|at| object.test(parts[*at])).any(|at| {
-        let before = parts[..at].join(" ");
-        let actor = subject(&before).map(|subject| subject.noun);
-        let known = actor.is_some_and(|noun| person(noun) || is_office(noun));
-        let possible = known || actor.is_some_and(|noun| !thing.test(noun) && !event_fact().test(noun));
-        (at + 1..parts.len().min(at + 3)).any(|verb| {
-            let whose = parts[verb + 1..].iter().take(2).any(|word| person(word));
-            modifies(parts[verb])
-                && (whose || known || money.test(parts[at]) || possible && parts[at].contains('원'))
-                || possible && joins.test(parts[verb])
-        })
-    })
-}
-
-/// An adjective that judges the noun behind it: 부끄러운 성적표다.
-const WEIGHED: &str = r"(?:[스로]운|러운|[려까거가쉬벼]운|깊은|낡은|늦은|옳은|좋은|나쁜|어리석은|지나친|잘못된|지\s못하는|지\s않는|(?:당연|부당|정당|성급|경솔|무모|무리|과도|황당|한심|답답|비겁|가혹|참담|초라|엉성|안일|졸렬|중요|심각|적절|현명|훌륭|불필요|염치없)한|염치없는|인상적인|긴|큰)";
-
-/// Whether a clause ends in a guess about a fact: 받은 게 분명하다, 돈이 수상하다.
-fn guesses(words: &str) -> bool {
-    re!(r"(?:분명|확실|명백|유력|농후|뻔|듯|수상|의심스럽|의심스러)").test(last_word(words))
-}
-
-/// Whether a clause ends in a plain judgment or a demand, also where it names somebody: 경솔했다,
-/// 허술하다, 어리석은 선택이다, 멈춰야 한다.
-fn gives_a_verdict(words: &str) -> bool {
-    let adjective = re!(
-        r"(?:[럽렵답겁갑둡볍쉽쁘싫좋옳]|(?<!가)깝|지나치|눈부시)다$|(?:[스러로려거가나벼쉬]|(?<!가)까)웠다$|(?:눈부셨|나빴|섣불렀|지나쳤|모자랐|좋았)다$|(?:성급|경솔|오만|허술|비겁|무능|무책임|부당|정당|과도|미흡|졸속|안일|뻔뻔|민망|참담|초라|답답|한심|황당|엉성|부실|적절|치졸|옹졸|비열|무리|무모|현명|훌륭|탁월|당연|가혹|궁색|편협|야박|타당|온당|합당|마땅|공정|냉정|시급|절실|심각|중요|한가|지루|딱|인색|조급|안이|무례|졸렬|유치|진부|공허|허망|암담|빈약|구차)(?:하|했)다$|거칠(?:었)?다$|(?:근시안|일방|형식|소극|비현실|퇴행|즉흥)적이(?:었)?다$"
-    );
-    const NOUN: &str = "(?:누더기|반쪽짜리|흉물|사필귀정|억지|궤변|망언|모독|미봉책|땜질|자충수|무리수|헛발질|헛수고|뒷전|뜬구름|허상|시늉|구호|무리|퇴행|후퇴|비극|재앙|다행|유감|망신|소치|문제|숙제|과제|순서|도리|먼저|우선|때)";
-    let noun =
-        re!(format!(r"(?:^|\s){NOUN}(?:(?:이|이었|였)?다|[이가]\s(?:됐|되었|된)다|에\s(?:그쳤|불과했)다)$"));
-    // 부끄러운 투기다 is a charge, so only a word for the matter itself stands behind the adjective.
-    let weighed = re!(format!(
-        r"{WEIGHED}\s(?:선택|처사|발상|짓|수준|결정|판단|조치|결과|태도|발언|정책|요구|제안|반응|대응|주장|논리|시간|일)(?:이|이었|였)?다$"
-    ));
-    let idiom = re!(
-        r"(?:여길|볼|넘길|받아들일|인정할|용납할|이해할|납득할|동의할|미룰|참을|기대할)\s수\s없다$|(?:이유|까닭|명분|여지|염치)(?:[가은는도]|이)?\s없다$|(?:바뀐|달라진|나아진)\s(?:것|게|건)[은이도]?\s없다$|(?:답|정답|능사|전부|끝|때)(?:[은는]|이|가)?\s아니다$|안\s된다$|귀를\s닫았다$|(?:상식을\s뒤집었|흐름을\s거스른)다$|(?:지쳤|분노한)다$"
-    );
-    // A rule is no demand: 부칙 제2조에 따라 3월까지 등록해야 한다.
-    let rule = re!(r"에\s?(?:따라|의해|근거해)\s|까지\s|이내에?\s|의무적으로");
-    let bare = words.trim_end_matches(|c: char| !c.is_alphanumeric());
-    duty(bare) && !rule.test(bare)
-        || ends_in_value_judgment(bare)
-        || idiom.test(bare)
-        || !guesses(bare) && [adjective, noun, weighed].iter().any(|pattern| pattern.test(bare))
-}
-
-/// People who are counted and do nothing on their own: 이용자, 관객.
-fn counted_people() -> &'static Re {
-    re!(
-        r"(?:이용|신청|사망|확진|감염|참가|참여|참석|방문|가입|실업|응시|지원|입장|수상|합격|입주|부상|실종|이재|구독|접속|투표|당첨|대기|탑승|구직|취업|귀농|수급|청취|시청)자$|관객|관중|손님|승객|회원|환자|관광객|방문객"
-    )
 }
 
 /// The statement in words such as 노조는 사장이 임금을 떼먹었다며, with its subjects.
@@ -532,9 +377,12 @@ fn somebody_acts_before(words: &str) -> bool {
     let other_words = re!(
         r"^(?:올해|새해|\S*피해|\S*[사신보광경]고|창고|최고|재고|많은|작은|같은|젊은|늦은|높은|낮은|모든|어린|지난|이런|그런|다른|큰|약|또는|한|매우)$"
     );
+    let counted = re!(
+        r"(?:이용|신청|사망|확진|감염|참가|참여|참석|방문|가입|실업|응시|지원|입장|수상|합격|입주|부상|실종|이재|구독|접속|투표|당첨|대기|탑승|구직|취업|귀농|수급|청취|시청)자$|관객|관중|손님|승객|회원|환자|관광객|방문객"
+    );
     let actor = |word: &&str| {
         let noun = word.strip_suffix(['은', '는', '이', '가']);
-        noun.is_some_and(|noun| (names_somebody(noun) || is_office(noun)) && !counted_people().test(noun))
+        noun.is_some_and(|noun| (names_somebody(noun) || is_office(noun)) && !counted.test(noun))
     };
     let mut words = words.split_whitespace().peekable();
     if !words.any(|word| actor(&word)) {

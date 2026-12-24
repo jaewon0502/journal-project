@@ -182,27 +182,39 @@ test('단정한 말은 어떤 전달 동사가 와도 확인과 충돌을 똑같
     [`박 의원은 “${said}”고 말한 장관을 비판했다.`, '말한 장관을 비판했다']]) {
     assert.match(verdict(text, 'contradicted'), new RegExp(`이 문장은 ‘${words}’ 때문에`), text);
   }
+  // The words before the speech take nothing from it, and no refusal blames them.
+  for (const speaker of ['하지만 그는', '또한 그는', '그러면서 박 의원은', '아울러 그는', '익명을 요구한 간부는', '회의에 참석한 위원은']) {
+    for (const text of [`${speaker} “${said}”고 비판했다.`, `${speaker} ${said}고 지적했다.`]) assert.equal(verdict(text, 'contradicted'), 'contradicted', text);
+  }
+  for (const text of ['노조는 “회사가 먼저 사과할 일”이라고 했다.', '박 의원은 “이제는 국회가 나설 때”라고 했다.', '박 의원은 “상대 공약은 헛소리”라고 했다.',
+    `시장은 창고가 무너진 자리에서 “${said}”고 비판했다.`]) assert.match(verdict(text, 'contradicted'), /부인·질문·약속/, text);
   for (const text of [`박 의원은 “${said}”고 되물었다.`, '박 의원은 “예산을 늘리겠다”고 약속했다.', `박 의원은 “${said}”고 말하지 않았다.`]) {
     assert.match(verdict(text, 'contradicted'), /부인·질문·약속/, text);
   }
 });
 
-test('사실일 수 있는 말이 있어도 기사 자신의 의견은 의견으로 고를 수 있고, 사람에 대한 의혹과 행위는 그럴 수 없다', () => {
+test('정책이나 금액을 평가한 짧은 문장은 수치가 있어도 의견으로 고를 수 있고, 행위나 규정이 든 문장은 그럴 수 없다', () => {
   const line = '확인할 사실일 수 있는 말: ';
-  for (const [text, word] of [['요금 인상은 너무 성급했다.', '인상'], ['이번 감액은 납득하기 어렵다.', '감액'], ['선고 결과는 실망스럽다.', '선고'],
-    ['5년째 같은 변명이라니 답답하다.', '5년'], ['예산 삭감은 어리석은 선택이다.', '삭감']]) {
+  for (const [text, word] of [['요금 인상은 너무 성급했다.', '인상'], ['이번 감액은 납득하기 어렵다.', '감액'], ['예산 삭감은 어리석은 선택이다.', '삭감'],
+    ['예산 300억 원은 지나치다.', '300억'], ['정부는 요금 인상을 철회해야 한다.', '인상']]) {
     const {allowedStatuses, hints} = row(text);
     assert.ok(allowedStatuses.includes('opinion'), text);
     assert.equal(hints.at(-1), `${line}‘${word}’. 문장 전체가 의견일 때만 ‘의견·가치판단’을 고르세요.`);
     assert.equal(decide(row(text), {...decision, status: 'opinion', reason: '필자의 평가다.'}, sources).status, 'opinion');
   }
-  assert.ok(row('집행부는 귀를 닫았다.').allowedStatuses.includes('opinion'));
   for (const text of ['이사장은 기금 2억 원을 빼돌렸다.', '김 의원은 표결에 불참했다.', '회식비 300만 원을 업체에 떠넘겼다.', '시장의 횡령 의혹이 있다.',
-    '체포된 김 씨는 상습범이다.', '집행부가 투표함을 바꿔치기했다.', '노조 집행부는 조합비로 술을 마셨다.', '교육청은 폭력 신고 5건을 덮었다.',
-    '선고 전날 판결문이 새어 나갔다.', '요금을 5% 인상했다.']) {
+    '체포된 김 씨는 상습범이다.', '교육청은 폭력 신고 5건을 덮었다.', '요금을 5% 인상했다.',
+    '구조 요청 3건을 무시한 해경은 무능하다.', '성금 6억 원의 행방이 묘연하다.', '협회가 심판 2명을 매수한 것은 스포츠에 대한 모독이다.',
+    '측근에게 준 보조금 3억 원은 부당하다.', '법안 통과에는 180석이 필요하다.', '이 시설은 2년마다 점검을 받아야 한다.', '출산율 감소는 농촌에서 더 심각하다.']) {
     const {allowedStatuses, hints} = row(text);
     assert.ok(!allowedStatuses.includes('opinion') && !hints.some(hint => hint.startsWith(line)), text);
     assert.throws(() => decide(row(text), {...decision, status: 'opinion', reason: '필자의 평가다.'}, sources), text);
   }
   assert.equal(row('요금을 5% 인상했다.').allowedStatuses[0], 'fact');
+});
+
+test('숫자 1만 6천 자가 이어져도 금방 읽는다', () => {
+  const start = performance.now();
+  assert.ok(row(`예산 ${'1'.repeat(16000)}억 원은 너무 크다.`).hints.at(-1).endsWith('고르세요.'));
+  assert.ok(performance.now() - start < 1500, `${performance.now() - start} ms`);
 });
