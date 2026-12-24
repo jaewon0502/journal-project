@@ -564,6 +564,11 @@
     if (draft?.speechCatalogChanged) note += ' 자료 목록도 달라졌습니다. 추가·변경된 자료를 확인하세요.';
     return note;
   }
+  // The jump is not animated, so reduced motion needs no rule of its own.
+  function focusCase() {
+    byId('row-heading').focus({preventScroll:true});
+    byId('row-heading').scrollIntoView?.({block:'start'});
+  }
   function showCase() {
     const row = currentRow();
     if (sourceForRow && sourceForRow === row?.articleBinding) targetSourceTo(row);
@@ -575,6 +580,7 @@
     const index = result.rows.indexOf(row);
     byId('row-heading').textContent = '문장 ' + (index + 1) + ' · ' + rowLabel(row) + (row.positions.length > 1 ? ' · 연속 반복 ' + row.positions.length + '곳' : '');
     byId('row-text').textContent = row.text;
+    byId('row-text').scrollTop = 0;
     byId('row-context').textContent = row.context || row.text;
     byId('document-query').value = row.text;
     clearSearchContext();
@@ -619,7 +625,7 @@
   }
   function reviewRow(row) {
     if (currentId === row.id) {
-      byId('row-heading').focus();
+      focusCase();
       return;
     }
     if (!isOpen(row)) byId('row-filter').value = 'all';
@@ -666,7 +672,7 @@
       byId('row-heading').textContent = '문장 ' + (result.rows.indexOf(row) + 1) + ' · ' + rowLabel(row);
       byId('prior-note').textContent = priorNote(row, drafts.get(row.id));
     }
-    if (focus && currentId) byId('row-heading').focus();
+    if (focus && currentId) focusCase();
   }
   function resultScope() {
     if (!result.rows.length) return '검토할 문장이 없습니다.';
@@ -745,8 +751,66 @@
       message('revision-status', '수정본 작업 파일 내려받기를 요청했습니다. 이 파일을 새 창에서 열어 바뀐 기사와 원자료를 대조하세요.');
     } catch (err) { message('revision-status', err.message, true); }
   });
+  // Three optional questions. The answers are the editor's own words: nothing is detected or suggested.
+  const viewFields = ['affected', 'absent', 'source'];
+  let viewsSkipped = false;
+  function readViews(saved) {
+    const text = key => typeof saved?.[key] === 'string' ? saved[key] : '';
+    return {...Object.fromEntries(viewFields.map(key => [key, text(key)])), skipped:saved?.skipped === true};
+  }
+  function currentViews() {
+    return {...Object.fromEntries(viewFields.map(key => [key, byId('views-' + key).value])), skipped:viewsSkipped};
+  }
+  function hasViews(views = currentViews()) {
+    return views.skipped || viewFields.some(key => views[key].trim());
+  }
+  function setViews(views) {
+    for (const key of viewFields) byId('views-' + key).value = views[key];
+    viewsSkipped = views.skipped;
+    byId('missing-views').open = !viewsSkipped;
+  }
+  // The two editors of a blind review are not asked, so their files hold no answers to lose.
+  // The timed field study keeps the steps that it was measured with.
+  const asksViews = () => !blindReview && !fieldHandoff;
+  function viewLines() {
+    if (!asksViews()) return [];
+    const views = currentViews();
+    if (!hasViews(views)) return ['빠진 관점 · 답하지 않음'];
+    if (views.skipped) return ['빠진 관점 · 건너뜀'];
+    return ['빠진 관점', ...viewFields.map(key =>
+      byId('views-' + key).labels[0].textContent + ' ' + (views[key].trim() || '답하지 않음'))];
+  }
+  function showViews() {
+    byId('missing-views').hidden = !asksViews();
+    byId('views-state').textContent = viewsSkipped ? '· 건너뜀' : '';
+    byId('result-views').replaceChildren(...viewLines().map((line, i) => node('p', line, i ? 'verbatim' : 'report-label')));
+  }
+  function askViews() {
+    byId('missing-views').firstElementChild.focus({preventScroll:true});
+    byId('missing-views').scrollIntoView?.({block:'start'});
+  }
+  byId('missing-views').addEventListener('input', () => {
+    dirty = true;
+    viewsSkipped = false;
+    showViews();
+  });
+  // Opening the section again takes the skip back, so kept answers count again.
+  byId('missing-views').addEventListener('toggle', () => {
+    if (!viewsSkipped || !byId('missing-views').open) return;
+    dirty = true;
+    viewsSkipped = false;
+    showViews();
+  });
+  byId('skip-views').addEventListener('click', () => {
+    dirty = true;
+    setViews({...currentViews(), skipped:true});
+    showViews();
+    // The button is gone now. The summary says what happened and opens the section again.
+    byId('missing-views').firstElementChild.focus();
+  });
   function showReport() {
     showRevisions();
+    showViews();
     const rows = byId('report-rows');
     rows.replaceChildren();
     byId('result-tag').textContent = result.complete ? '문장 검토 완료' : '추가 확인 필요';
@@ -868,6 +932,7 @@
     blindReview = tag;
     drafts = new Map();
     currentId = null;
+    setViews(readViews());
     clearSourceForm();
     setArticleDraft(text);
     showBlindNotice();
@@ -883,7 +948,7 @@
     byId('article-panel').open = false;
   }
   function hasWork() {
-    return !!article || byId('article').value.trim().length > 0 || sources.length > 0;
+    return !!article || byId('article').value.trim().length > 0 || sources.length > 0 || hasViews();
   }
   function canReplace() {
     return !hasWork() || confirm('현재 화면의 작업을 교체할까요? 계속할 작업은 먼저 파일로 저장하세요.');
@@ -955,6 +1020,7 @@
         }
       }
       latestImport++;
+      const first = !hasCommittedArticle;
       if (article !== text) {
         byId('share-article-url').value = '';
         sourcePhrases.clear();
@@ -967,7 +1033,8 @@
       refresh();
       byId('article-panel').open = false;
       message('review-status', recoveryMessage);
-      byId('row-heading').focus();
+      if (first && asksViews() && !hasViews()) askViews();
+      else focusCase();
     } catch (err) { message('article-status', err.message, true); }
   });
   byId('article').addEventListener('input', () => {
@@ -988,7 +1055,8 @@
     latestImport++;
     resetWork(mockArticle, mockSources.map(s => ({...s})), [], true);
     dirty = true;
-    byId('row-heading').focus();
+    if (asksViews()) askViews();
+    else focusCase();
   });
   byId('source-cancel').addEventListener('click', () => clearSourceForm());
   byId('source-form').addEventListener('submit', event => {
@@ -1685,7 +1753,8 @@
   }
   byId('find-passages').addEventListener('click', findPassages);
   byId('source-phrase').addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.isComposing) {
+    // In Safari the Enter that ends a Korean composition comes after it, with only keyCode 229 to tell.
+    if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       findPassages();
     }
@@ -1777,8 +1846,10 @@
       }
       if (findNext && pending && currentId === pending.id && byId('document-text').value.trim() && !editingId && !sourceDraftIsDirty()) {
         openSourceTools(true);
+      } else if (currentId) {
+        focusCase();
       } else {
-        (currentId ? byId('row-heading') : byId('row-filter')).focus();
+        byId('row-filter').focus();
       }
     } catch (err) { message('review-status', err.message, true); }
   });
@@ -1790,7 +1861,7 @@
     return {
       format: schema, article: hasCommittedArticle ? article : '', sources, receipts, demo, articleAssessment, articleAssessmentDraft, articleDraft: currentArticleDraft(),
       rowFilter: byId('row-filter').value,
-      ...(blindReview ? {blindReview} : {}),
+      ...(blindReview ? {blindReview} : hasViews() ? {missingViews:currentViews()} : {}),
       rowDrafts, currentId, sourceDraft: {id: editingId, prefillId, fields: sourceFormData(),
         ...(prefillId && typedDocumentFields.size && {typedDocumentFields:[...typedDocumentFields]}),
         ...(sourcePdfHash ? {pdfSha256:sourcePdfHash} : {}),
@@ -1821,9 +1892,11 @@
     workspace.validateWork(w);
     // Ask explicitly before applying any receipt from a file. A structurally valid record does not identify its author.
     if (!canReplace()) return;
+    // The Rust reader passes over this key, so it is read here.
+    const views = readViews(w.missingViews);
     const hasReviewWork = w.receipts.length > 0 || w.rowDrafts.length > 0 || w.articleAssessment != null ||
-      w.articleAssessmentDraft != null || (w.article.trim() && w.articleDraft !== w.article) || workspace.hasSourceDraft(w);
-    const trust = !hasReviewWork || confirm('본인이나 신뢰하는 편집자가 저장한 작업을 이어갈까요? 확인을 누르면 작성 중인 기사·원자료와 판단 기록을 복원합니다. 독립적으로 검토하려면 취소를 누르세요. 확정한 기사와 등록된 원자료만 엽니다.');
+      w.articleAssessmentDraft != null || (w.article.trim() && w.articleDraft !== w.article) || workspace.hasSourceDraft(w) || hasViews(views);
+    const trust = !hasReviewWork || confirm('본인이나 신뢰하는 편집자가 저장한 작업을 이어갈까요? 확인을 누르면 작성 중인 기사·원자료와 판단 기록, 빠진 관점에 적은 답을 복원합니다. 독립적으로 검토하려면 취소를 누르세요. 확정한 기사와 등록된 원자료만 엽니다.');
     const text = w.article || w.articleDraft;
     let keep = trust ? w.receipts.filter(r => r && typeof r.rowId === 'string') : [];
     const checked = engine.prepare(text, w.sources, keep);
@@ -1841,6 +1914,7 @@
     }
     resetWork(text, catalog, keep, w.demo || catalog.some(isMock), tag, !!w.article.trim());
     if (trust) {
+      if (!blindFile) setViews(views);
       const validIds = new Set(result.rows.map(r => r.id));
       drafts = new Map(w.rowDrafts.filter(d => validIds.has(d.rowId)).map(({rowId, data}) => {
         const restored = blindFile ? {...draftFrom(data, data.afterEdit === true), sourceEdit: data.sourceEdit === true, ...speechRecovery(data)}
@@ -2027,7 +2101,7 @@
     const rawUrl = byId('share-article-url').value.trim();
     const shareHeader = [];
     if (!includeArticle) {
-      shareHeader.push('공유본 · 기사 본문 생략. 편집자의 판단 이유·수정 문구와 원자료 발췌는 그대로 실었습니다.',
+      shareHeader.push('공유본 · 기사 본문 생략. 편집자의 판단 이유·수정 문구, 빠진 관점에 적은 답과 원자료 발췌는 그대로 실었습니다.',
         '원문 위치는 입력한 기사 전체에서, 구간 안 위치는 해당 검토 구간에서 셉니다. 첫 글자를 1로 잡고 공백과 줄바꿈도 셉니다(유니코드 코드 포인트 기준).');
       if (rawUrl) {
         try {
@@ -2041,8 +2115,10 @@
       }
     }
     const sourceNote = sourceDraftNote();
+    const views = viewLines();
     const lines = ['기사 팩트체크 검토 결과', demo ? '연습 기록 · 가상 기사 또는 모의 원자료 포함' : '검토자가 입력한 판단 기록',
-      ...shareHeader, resultScope(), ...(sourceNote ? [sourceNote] : []), coverageLimit, byId('counts').textContent, statusCounts().join(' · '), '', ...rubricReportLines(includeArticle)];
+      ...shareHeader, resultScope(), ...(sourceNote ? [sourceNote] : []), coverageLimit, byId('counts').textContent, statusCounts().join(' · '), '',
+      ...(views.length ? [...views, ''] : []), ...rubricReportLines(includeArticle)];
     const ranges = includeArticle ? null : articleRangesForShare();
     for (const [i, row] of result.rows.entries()) {
       lines.push((i + 1) + '. ' + rowLabel(row) + (row.positions.length > 1 ? ' · 원문 ' + row.positions.length + '곳' : ''));
