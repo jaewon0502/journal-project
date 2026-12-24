@@ -3,6 +3,7 @@
 use crate::error::{Result, refuse};
 use crate::json::parse_url;
 use crate::loose::number;
+use crate::study;
 use journal_source::js::{compare, nfkc};
 use journal_source::re;
 use serde::Serialize;
@@ -216,7 +217,38 @@ pub(crate) fn origin_address(url: &str) -> Result<String> {
     Ok(document_address(&parse_url(url)?, 0))
 }
 
+/// The page that an archive keeps, when the address of the copy names it.
+fn archived_page(url: &Url) -> Option<Url> {
+    if study::is_measured() {
+        return None;
+    }
+    let page = match quirks::host(url) {
+        // The Wayback Machine also takes a page without its scheme.
+        "web.archive.org" => re!(r"^\/web\/(?:[\d*][\w*]*\/)?(https?:.+|[^\/:]+\.[^\/].*)$"),
+        // One archive under several names.
+        host if re!(r"^archive\.(?:ph|today|is|li|fo|md|vn)$").test(host) => re!(r"\/(https?:.+)$"),
+        _ => return None,
+    };
+    let encoded = re!(r"^\/web\/[\d*][\w*]*\/https?%3A", "iu").test(url.path());
+    let path = if encoded {
+        // A path has no fields, so the signs of a form stand for themselves.
+        let plain = url.path().replace('&', "%26").replace('=', "%3D").replace('+', "%2B");
+        form_urlencoded::parse(plain.as_bytes()).next()?.0.into_owned()
+    } else {
+        url.path().to_owned()
+    };
+    let page = page.exec(&path)?.get(1)?.to_owned();
+    let scheme = if re!(r"^https?:").test(&page) { "" } else { "http://" };
+    let page = format!("{scheme}{page}{}{}", quirks::search(url), quirks::hash(url));
+    Url::parse(&page).ok().filter(is_public_web)
+}
+
 fn document_address(url: &Url, depth: u8) -> String {
+    if depth < 4
+        && let Some(page) = archived_page(url)
+    {
+        return document_address(&page, depth + 1);
+    }
     struct File {
         address: String,
         selector: String,
@@ -252,4 +284,66 @@ fn document_address(url: &Url, depth: u8) -> String {
     let host = re!(r"^(?:www|m|mobile)\.").replace_first(&host, |_| String::new());
     let query = if query.is_empty() { query } else { format!("?{query}") };
     format!("{host}{}{query}{hash}", url.path().trim_end_matches('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn address(url: &str) -> String {
+        origin_address(url).unwrap_or_else(|error| panic!("{url}: {error}"))
+    }
+
+    #[test]
+    fn an_archived_copy_is_the_page_that_it_keeps() {
+        let page = address("https://a.example/view/9?docId=1");
+        for copy in [
+            "https://web.archive.org/web/20261202/https://a.example/view/9?docId=1",
+            "http://web.archive.org/web/20261202093000/http://www.a.example/view/9?docId=1&utm_source=x#top",
+            "https://web.archive.org/web/20261202093000id_/https://a.example/view/9?docId=1",
+            "https://web.archive.org/web/2026*/https://a.example/view/9?docId=1",
+            "https://web.archive.org/web/20261202/https:/a.example/view/9?docId=1",
+            "https://web.archive.org/web/20261202/a.example/view/9?docId=1",
+            "https://web.archive.org/web/https://a.example/view/9?docId=1",
+            "https://web.archive.org/web/20261202/https%3A%2F%2Fa.example%2Fview%2F9%3FdocId%3D1",
+            "https://archive.ph/20261202093000/https://a.example/view/9?docId=1",
+            "https://archive.today/2026.12.02-093000/https://a.example/view/9?docId=1",
+            "https://archive.is/newest/https://a.example/view/9?docId=1",
+            "https://archive.ph/https://web.archive.org/web/2026/https://a.example/view/9?docId=1",
+        ] {
+            assert_eq!(address(copy), page, "{copy}");
+        }
+    }
+
+    #[test]
+    fn pages_in_an_archive_stay_apart() {
+        let kept = |page: &str| address(&format!("https://web.archive.org/web/20261202/{page}"));
+        assert_ne!(kept("https://a.example/1"), kept("https://a.example/2"));
+        assert_ne!(kept("https://a.example/v?docId=1"), kept("https://a.example/v?docId=2"));
+        // Half encoded, with signs that part the fields of a form.
+        assert_eq!(kept("https%3A%2F%2Fa.example%2Fview=3"), address("https://a.example/view=3"));
+        assert_eq!(kept("https%3A%2F%2Fa.example%2Fa+b&c"), address("https://a.example/a+b&c"));
+        // A short address does not say which page it keeps, and other pages of an archive keep none.
+        for (url, own) in [
+            ("https://archive.ph/AbC12", "archive.ph/AbC12"),
+            ("https://web.archive.org/", "web.archive.org"),
+            ("https://web.archive.org/web/20261202/", "web.archive.org/web/20261202"),
+            (
+                "https://web.archive.org/web/20261202/ftp://a.example/1",
+                "web.archive.org/web/20261202/ftp://a.example/1",
+            ),
+            ("https://archive.org/details/minutes-2026", "archive.org/details/minutes-2026"),
+            ("https://a.example/web/2026/https://b.example/1", "a.example/web/2026/https://b.example/1"),
+        ] {
+            assert_eq!(address(url), own, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_study_compares_the_address_of_the_archive_itself() {
+        crate::study::with_measured_rules(|| {
+            let own = "web.archive.org/web/20261202/https://a.example/1";
+            assert_eq!(address(&format!("https://{own}")), own);
+        });
+    }
 }

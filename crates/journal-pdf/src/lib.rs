@@ -5,6 +5,7 @@
 
 mod damage;
 mod layout;
+mod marks;
 
 pub use layout::layout_text;
 
@@ -95,25 +96,28 @@ struct Source<'a> {
     pdf_sha256: String,
     /// Readers place lines and columns differently, so a saved place needs its reader.
     extractor: &'a str,
+    /// What the editor has to compare with the PDF.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<String>,
     pages: Vec<&'a str>,
 }
 
 /// Write the page texts of `pdf` to `output` and return the page count.
 ///
 /// `extract` receives the PDF bytes and returns its text with a form feed after
-/// each page. `extractor` is its name and version. An existing `output` is never
-/// replaced.
+/// each page, and notes for the editor. `extractor` is its name and version. An
+/// existing `output` is never replaced.
 pub fn prepare(
     pdf: &Path,
     output: &Path,
     extractor: &str,
-    extract: impl FnOnce(&[u8]) -> Result<String, Error>,
+    extract: impl FnOnce(&[u8]) -> Result<(String, Vec<String>), Error>,
 ) -> Result<usize, Error> {
     let data = fs::read(pdf)?;
     if !is_complete_pdf(&data) {
         return Err(Error::NotPdf);
     }
-    let text = extract(&data)?;
+    let (text, notes) = extract(&data)?;
     let pages: Vec<_> = text.strip_suffix('\u{c}').unwrap_or(&text).split('\u{c}').collect();
     if pages.iter().all(|page| page.trim().is_empty()) {
         return Err(Error::NoText);
@@ -124,6 +128,7 @@ pub fn prepare(
         pdf_name: &pdf.file_name().unwrap_or_default().to_string_lossy(),
         pdf_sha256: Sha256::digest(&data).iter().map(|byte| format!("{byte:02x}")).collect(),
         extractor,
+        notes,
         pages,
     };
     let folder = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -153,10 +158,16 @@ pub fn pdftotext_version() -> Result<String, Error> {
     Ok(first.replace("pdftotext version", "Poppler pdftotext"))
 }
 
-/// Extract text with Poppler, keeping table columns aligned.
-pub fn pdftotext(data: &[u8]) -> Result<String, Error> {
+/// Extract text with Poppler, keeping table columns aligned and raised digits apart from the
+/// figures they touch. Return the text and what the editor has to check.
+pub fn pdftotext(data: &[u8]) -> Result<(String, Vec<String>), Error> {
+    let text = poppler(data, "-layout")?;
+    Ok(marks::mark_pages(text, poppler(data, "-bbox-layout").ok()))
+}
+
+fn poppler(data: &[u8], layout: &str) -> Result<String, Error> {
     let mut child = Command::new("pdftotext")
-        .args(["-layout", "-enc", "UTF-8", "-eol", "unix", "-", "-"])
+        .args([layout, "-enc", "UTF-8", "-eol", "unix", "-", "-"])
         .env("LC_ALL", "C")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

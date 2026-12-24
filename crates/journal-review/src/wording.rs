@@ -12,6 +12,9 @@ use std::sync::LazyLock;
 /// Past-tense syllables (final ㅆ: 했 · 였 · 켰 · 렸 …).
 pub(crate) static PAST: LazyLock<String> = LazyLock::new(|| ('가'..='힣').skip(20).step_by(28).collect());
 
+/// Syllables with a final ㄴ (한 · 는 · 준 …). Before 다 they end a verb in the present tense.
+pub(crate) static PRESENT: LazyLock<String> = LazyLock::new(|| ('가'..='힣').skip(4).step_by(28).collect());
+
 /// Syllables with a final ㄹ (할 · 될 · 늘어날 …). Before 것 or 전망 they state an expectation.
 pub(crate) static FUTURE: LazyLock<String> = LazyLock::new(|| ('가'..='힣').skip(8).step_by(28).collect());
 
@@ -80,7 +83,7 @@ pub(crate) fn names_somebody(noun: &str) -> bool {
 /// Whether a noun names a public office: 검찰, 구의회, 교육청, 해솔시, 위원회.
 pub(crate) fn is_office(noun: &str) -> bool {
     re!(
-        r"(?:검찰|경찰|특검|공수처|법원|재판부|헌재|헌법재판소|의회|국회|상임위|위원회|노동위|공정위|선관위|인권위|방통위|금감원|감사원|정부|당국|청와대|대통령실|교육청|[가-힣]{1,}청|경찰서|소방서|세무서|보건소|본부|기상대|백악관|법무부|국방부|외교부|통일부|환경부|교육부|복지부|노동부|국토부|행안부|기재부|산업부|문체부|과기부|여가부|농식품부|해수부|중기부)$|^(?:시|도|군|구)$|[가-힣]{2}(?:특별시|광역시|시|군|구|도)$"
+        r"(?:검찰|경찰|특검|공수처|법원|재판부|헌재|헌법재판소|의회|국회|상임위|위원회|노동위|공정위|선관위|인권위|방통위|금감원|감사원|정부|당국|청와대|대통령실|교육청|[가-힣]청|경찰서|소방서|세무서|보건소|본부|기상대|백악관|법무부|국방부|외교부|통일부|환경부|교육부|복지부|노동부|국토부|행안부|기재부|산업부|문체부|과기부|여가부|농식품부|해수부|중기부)$|^(?:시|도|군|구)$|[가-힣]{2}(?:특별시|광역시|시|군|구|도)$"
     )
     .test(noun)
         && !re!(r"(?:다시|임시|친구|가구|도구|입구|출구|야구|축구|농구|배구|지도|속도|정도|태도|제도|인도|철도|보도|한도|온도|파도|포도|각도|강도|빈도|밀도|차도|기구|연구|요구|지구|항구|욕구|공군|해군|육군|미군)$")
@@ -159,12 +162,17 @@ fn assessment() -> &'static Re {
 
 /// Whether the text judges somebody or something.
 pub(crate) fn has_assessment(text: &str) -> bool {
+    assessment_word(text).is_some()
+}
+
+/// The first word that judges somebody or something.
+pub(crate) fn assessment_word(text: &str) -> Option<String> {
     // 정치+적, 상반기+만 and the legal term 부당이득금 each contain a different evaluative word.
     // Mask only that occurrence so a separate judgment in the same sentence still needs review.
     let other_words = re!(
         r"(?:정치|수치|가치|위치|자치|통치)적|(?:상반기|하반기|분기|학기|회기|임기|하기)만|부당이득|부당\s+이득(?:금|\s*반환)|시위대|실정법"
     );
-    assessment().test(&other_words.replace_all(text, |_| " ".into()))
+    assessment().exec(&other_words.replace_all(text, |_| " ".into())).map(|word| word.all().to_owned())
 }
 
 /// Whether a whole word judges somebody or something. A listed word before another noun is a term

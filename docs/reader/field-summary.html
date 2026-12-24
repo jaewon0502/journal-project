@@ -1,4 +1,23 @@
-<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>현장 검증 집계 · Journal</title><link rel="stylesheet" href="article-compare.css"><link rel="stylesheet" href="field-review.css"><script defer src="field-review-core.js"></script><script defer src="field-order.js"></script><script defer src="field-time-report.js"></script><script defer src="field-summary.js"></script></head><body>
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>현장 검증 집계 · Journal</title><link rel="stylesheet" href="article-compare.css"><link rel="stylesheet" href="field-review.css">
+<script>
+// A page saved or mailed alone lacks the files beside it, and a cut file ends in an error. Say so.
+// The files handle every form. Without them the browser would load the page again and empty it.
+(() => {
+  let missing = false;
+  addEventListener('error', event => { missing ||= event.target === window || event.target.tagName === 'SCRIPT'; }, true);
+  addEventListener('submit', event => event.preventDefault(), true);
+  addEventListener('load', () => {
+    if (!missing) return;
+    const box = document.createElement('p');
+    box.id = 'missing-files';
+    box.setAttribute('role', 'alert');
+    box.style.cssText = 'margin:0;padding:14px 16px;background:#f4eddd;border-left:4px solid #b77a29;color:#65461e';
+    box.textContent = '함께 있어야 할 파일이 없거나 깨져서 이 화면이 제대로 작동하지 않습니다. ZIP으로 받았다면 압축을 모두 푼 뒤 그 폴더에서 여세요. 이 파일만 따로 받았거나 그래도 이 안내가 나오면 함께 있던 폴더(저장소의 docs/reader)를 통째로 다시 받으세요. 여기에 적은 글은 저장되지 않을 수 있으니 다른 곳에 복사해 두세요.';
+    document.body.prepend(box);
+  });
+})();
+</script>
+<script defer src="field-review-core.js"></script><script defer src="field-order.js"></script><script defer src="field-time-report.js"></script><script defer src="field-summary.js"></script></head><body>
 <header><strong>Journal</strong><nav><a href="field-allocation.html">현장 과제 배정</a> · <a href="field-review.html">참여 화면</a><a href="editor-study.html">통제 실험</a></nav></header>
 <main><h1>현장 검증 결과</h1><p>진행자가 미리 정한 원표와 판정 기준으로 제출 기록을 대조합니다. 자료를 찾지 못한 완료 과제는 위치 확인 실패로 집계합니다.</p>
 <section class="panel"><button type="button" id="choose-key">진행자 기준 파일 불러오기</button><input id="key-file" type="file" accept=".json,application/json" hidden><p id="key-name"></p><button type="button" id="choose-roster">현장 사전 배정표 불러오기</button><input id="roster-file" type="file" multiple accept=".json,application/json" hidden><p>참여 전에 별도로 보관한 명부를 선택하세요. 제출 파일에는 원래 배정을 확인할 정보가 없습니다.</p><p id="roster-status" role="status"></p><button type="button" id="choose-imports">참여 JSON 또는 이전 집계 JSON 불러오기</button><input id="imports" type="file" multiple accept=".json,application/json" hidden><div id="status" role="status"></div>

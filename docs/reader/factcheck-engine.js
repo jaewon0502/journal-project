@@ -10,6 +10,9 @@
   const sha256Text = raw => call('sha256Text', raw === undefined ? '' : String(raw).replace(/\p{Cs}/gu, '\ufffd'));
 
   const api = Object.freeze({
+    // For the study frame and the field study: the offers, hints and refusals that they were
+    // measured with, until the page closes.
+    keepMeasuredRules: () => { call('keepMeasuredRules'); },
     prepare,
     // Rust has no clock in the page.
     decide: (row, decision, sources = []) => call('decide', row, decision, sources, Date.now()),

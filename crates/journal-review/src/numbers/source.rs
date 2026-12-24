@@ -3,6 +3,7 @@
 use super::dates::{self, Date, Span};
 use super::lists::List;
 use super::parse::{Amount, Figure, Label, Reading, fold, lines, number_at, read, within};
+use super::statistics::{self, Statistic};
 use super::units::Unit;
 use journal_source::js::{after, trim};
 use journal_source::names;
@@ -41,6 +42,8 @@ pub(super) struct Place {
     pub after: Option<String>,
     /// 이 가운데 20명 is a part of the amounts before it.
     pub part: bool,
+    /// Whether it is a figure of a study that measures no amount.
+    pub statistic: Statistic,
 }
 
 /// How many excerpts, and how many bytes of them, stay read.
@@ -100,7 +103,8 @@ impl Source {
         let dates = dates::all(&text, &figures);
         let spans = dates::spans(&text, &figures);
         share_unit_in_brackets(&text, &mut figures);
-        let places = places(&text, &figures);
+        let mut places = places(&text, &figures);
+        statistics::mark(&text, &mut figures, &mut places);
         for (figure, place) in figures.iter_mut().zip(&places) {
             let unit = place.names.last().and_then(|name| Unit::named(name));
             if let ([Reading::Amount(amount)], Some(unit)) = (&mut figure.readings[..], unit)
@@ -214,17 +218,23 @@ fn share_unit_in_brackets(text: &str, figures: &mut [Figure]) {
 /// The units that a line prints in brackets after a word, each as the amount of one.
 fn printed_units(line: &str) -> Vec<Amount> {
     let declared = re!(r"단위\s?:?\s?([^()\[\]\n]{1,24})").match_all(line);
-    let bracketed = re!(r"[가-힣A-Za-z]\s?[(\[]([^()\[\]\n]{1,10})[)\]]").match_all(line);
+    // 신뢰구간(95%) names its level and no unit of the numbers behind it.
+    let bracketed =
+        re!(r"[가-힣A-Za-z](?<!신뢰\s?구간|[Ii]nterval|CI)\s?[(\[]([^()\[\]\n]{1,10})[)\]]").match_all(line);
     let words = declared.iter().chain(&bracketed).filter_map(|found| found.get(1));
     words.flat_map(|words| words.split([',', '·'])).filter_map(|word| unit_of(trim(word))).collect()
 }
 
 fn unit_of(word: &str) -> Option<Amount> {
-    let one =
-        if word.starts_with(|c: char| c.is_ascii_digit()) { word.to_owned() } else { format!("1{word}") };
+    let counted = word.starts_with(|c: char| c.is_ascii_digit());
+    let one = if counted { word.to_owned() } else { format!("1{word}") };
     let figures = read(&one);
     let [figure] = &figures[..] else { return None };
     let amount = figure.amounts().find(|amount| amount.unit != Unit::Bare)?;
+    // 사망률(0.5%) and 40 patients (0.5%) print a share. Only (1,000명) is also a unit.
+    if counted && matches!(amount.unit, Unit::Percent | Unit::Point) {
+        return None;
+    }
     (figure.range == (0..one.len())).then(|| Amount { text: word.to_owned(), ..amount.clone() })
 }
 
@@ -371,7 +381,7 @@ fn in_prose(text: &str, figures: &[Figure], line: &Range<usize>, amounts: &[usiz
     }
 }
 
-fn ruled_cells(text: &str, line: Range<usize>) -> Vec<Range<usize>> {
+pub(super) fn ruled_cells(text: &str, line: Range<usize>) -> Vec<Range<usize>> {
     let cells = text[line.clone()].split(['|', '\t']).scan(line.start, |at, cell| {
         let start = *at;
         *at += cell.len() + 1;

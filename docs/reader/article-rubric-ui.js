@@ -127,7 +127,7 @@
     });
     root.addEventListener('afterprint', () => document.documentElement.classList.remove('print-rubric'));
   }
-  function render(container, report, sources, saved, onChange, rawDraft, onDraft, reviewAction, openConflict) {
+  function render(container, report, sources, saved, onChange, rawDraft, onDraft, reviewAction, openConflict, quoteIn = (_, quote) => quote) {
     if (!container || !api) return;
     const binding = api.bind(report);
     const open = new Set([...container.querySelectorAll('details[data-section][open]')].map(d => d.dataset.section));
@@ -421,6 +421,11 @@
         form.onsubmit = event => {
           event.preventDefault();
           const raw = rawValues();
+          // A quote is looked for in the text as the page holds it.
+          for (const [quote, held] of [['quote', rowById.get(raw.rowId)?.row.text], ['compareQuote', rowById.get(raw.compareRowId)?.row.text || report.article],
+            ['sourceQuote', sourceById.get(raw.sourceId)?.excerpt], ['compareSourceQuote', sourceById.get(raw.compareSourceId)?.excerpt]]) {
+            if (raw[quote]) raw[quote] = quoteIn(held, raw[quote]);
+          }
           const numeric = raw.level !== 'na' && raw.level !== '';
           const rating = numeric ? {
             level: Number(raw.level), rowId: raw.rowId, quote: raw.quote, sourceId:raw.sourceId,

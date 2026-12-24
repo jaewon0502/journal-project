@@ -17,6 +17,7 @@ mod derive;
 mod lists;
 mod parse;
 mod source;
+mod statistics;
 mod terms;
 mod units;
 mod years;
@@ -29,6 +30,7 @@ use journal_source::re;
 use parse::{Amount, Figure, Label, Reading, Sign};
 use serde::Serialize;
 use source::{Place, Source};
+use statistics::Statistic;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -331,6 +333,15 @@ impl<'a> Comparison<'a> {
                 None if amount.unit.fits(value.unit) => others.push(term),
                 None => {}
             }
+        }
+        // The 95% beside a ratio of risks is no rival of it. The result is one of an end of its
+        // interval, unless the sentence tells of the interval too.
+        match hits.first().map(|hit| hit.place.statistic) {
+            Some(Statistic::Ratio) => others.retain(|other| other.place.statistic != Statistic::Uncertainty),
+            Some(Statistic::Uncertainty) if statistics::tells_of_an_interval(self.text, &figure.range) => {
+                others.retain(|other| other.place.statistic == Statistic::Uncertainty)
+            }
+            _ => {}
         }
         if let Some(how) = shown {
             if let Some(answer) = self.other_year(place, figure, amount, &hits) {

@@ -1356,3 +1356,311 @@ fn a_long_sentence_with_a_date_is_quick() {
     }
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
+
+/// The ends of a confidence interval and a p-value are no amounts of anything, and a ratio of
+/// risks leads to one figure only.
+#[test]
+fn a_confidence_interval_takes_part_in_no_calculation() {
+    let excerpts = [
+        "hazard ratio, 0.80; 95% confidence interval [CI], 0.72 to 0.90",
+        "위험비 0.80(95% 신뢰구간 0.72~0.90)",
+        "위험비(HR) 0.80, 95% CI 0.72–0.90, p=0.001",
+        "사망 위험비는 0.80이었다(95% 신뢰구간: 0.72-0.90, P값 0.03).",
+        "HR (95% CI)\t0.80 (0.72-0.90)",
+        "HR 0.80 (95% CI: 0.72, 0.90; P<0.001)",
+        "relative risk 0.80, 신뢰구간(95%) 0.72 ∼ 0.90, 유의확률 0.03",
+        "The hazard ratio for death from any cause was 0.80 (95% CI, 0.72 through 0.90; P = 0.004 for superiority)",
+        "Death occurred in 412 of 3,010 patients in the drug group and in 503 of 3,005 in the placebo group (hazard ratio, 0.80; 95% confidence interval [CI], 0.72 to 0.90; P<0.001).",
+        "A primary end-point event occurred in 569 of 8803 patients (6.5%) and in 701 of 8801 (8.0%) (hazard ratio, 0.80; 95% CI, 0.72 to 0.90; P<0.001).",
+        "시험군에서 숨진 환자(6.5%)는 위약군(8.0%)보다 적었다(위험비 0.80, 95% 신뢰구간 0.72~0.90).",
+        "위험비 .80 (95% CI .72-.90)",
+        "HR 0.80 (0.72-0.90)",
+        // The names of a table stand in its header, in its rows, or on lines of their own.
+        "구분\t위험비\t95% 신뢰구간\n사망\t0.80\t0.72-0.90\n입원\t0.74\t0.60-0.88",
+        "결과\tHR\t95% CI\tP값\n사망\t0.80\t0.72-0.90\t<0.001",
+        "결과\tHR (95% CI)\n사망\t0.80 (0.72-0.90)\n입원\t0.74 (0.60-0.88)",
+        "구분\t위험비\t하한\t상한\n사망\t0.80\t0.72\t0.90",
+        "구분\t위험비\t95% 신뢰구간\t\n\t\t하한\t상한\n사망\t0.80\t0.72\t0.90",
+        "\t사망\t입원\n위험비\t0.80\t0.74\n95% 신뢰구간\t0.72-0.90\t0.60-0.88",
+        "| 결과 | 위험비 | 95% 신뢰구간 |\n| 사망 | 0.80 | 0.72-0.90 |",
+        "결과,위험비,95% 신뢰구간\n사망,0.80,0.72-0.90",
+        "구분 위험비 95% 신뢰구간\n사망 0.80 0.72-0.90\n입원 0.74 0.60-0.88",
+        "위험비\n0.80\n95% 신뢰구간\n0.72-0.90",
+    ];
+    for excerpt in excerpts {
+        for sentence in [
+            "새 약은 사망 위험을 20% 낮췄다.",
+            "사망 위험이 20% 줄었다.",
+            "사망 위험은 20% 낮았다.",
+            "사망 위험 감소율은 20%다.",
+        ] {
+            assert_eq!(calculated(sentence, excerpt), "20% = 1 - 0.80 = 20%", "{sentence} {excerpt:?}");
+        }
+        for figure in ["10%", "11%", "15%"] {
+            let sentence = format!("새 약은 사망 위험을 {figure} 낮췄다.");
+            assert_eq!(notes(&sentence, excerpt), format!("{figure}:missing"), "{excerpt:?}");
+        }
+        assert_eq!(notes("새 약은 사망 위험을 20% 높였다.", excerpt), "20%:missing", "{excerpt:?}");
+        // What the excerpt prints is still found.
+        assert_eq!(notes("위험비는 0.80이고 구간은 0.72~0.90이다.", excerpt), "", "{excerpt:?}");
+    }
+    assert_eq!(
+        calculated("위험은 25% 낮았다.", "hazard ratio 0.75 (95% CI 0.60-0.94)"),
+        "25% = 1 - 0.75 = 25%"
+    );
+    expect(&[
+        ("위험은 25% 높았다.", "상대위험 1.25 (95% CI 1.02-1.52)", "25%:missing"),
+        ("위험은 5% 낮았다.", "발생률 12% (95% 신뢰구간 11~16%)", "5%:missing"),
+        ("차이는 0.18이었다.", "위험비 0.80 (95% CI 0.72-0.90)", "0.18:missing"),
+        ("위험은 40% 낮았다.", "위험비 0.80, p=0.05, p=0.03", "40%:missing"),
+        // A share in brackets is no unit of the numbers behind it.
+        ("사망 위험을 60% 낮췄다.", "사망률(0.5%)은 낮았다. 위험비 0.80 (95% CI 0.72-0.90)", "60%:missing"),
+        ("사망 위험을 36% 낮췄다.", "사망률(0.8%)과 위험비 0.80 (95% CI 0.72-0.90)", "36%:missing"),
+        ("입원 위험을 20% 낮췄다.", "구분\t위험비\n사망\t0.80\n입원\t0.74", "20%:missing"),
+        (
+            "입원 위험비는 0.80이었다.",
+            "구분\t위험비\t95% 신뢰구간\n사망\t0.80\t0.72-0.90\n입원\t0.74\t0.60-0.88",
+            "0.80:other-item",
+        ),
+        (
+            "유병률은 10% 올랐다.",
+            "연도\t유병률(%)\t95% CI\n2020\t10.0\t9.0-11.0\n2024\t12.0\t11.1-12.9",
+            "10%:other-item",
+        ),
+    ]);
+    let abstract_line =
+        "Death occurred in 40 patients (0.5%) in the drug group (hazard ratio, 0.80; 95% CI, 0.72 to 0.90).";
+    assert_eq!(notes("새 약은 사망 위험을 60% 낮췄다.", abstract_line), "60%:missing");
+    assert_eq!(calculated("새 약은 사망 위험을 20% 낮췄다.", abstract_line), "20% = 1 - 0.80 = 20%");
+}
+
+/// The number of a note can stand between a figure and its unit. A raised digit behind 10 is a power.
+#[test]
+fn a_note_number_does_not_part_a_figure_from_its_unit() {
+    expect(&[
+        ("사업비는 71억 원이다.", "사업비는 71⁴억 원이다.", ""),
+        ("사업비는 71억 원이다.", "사업비는 71¹⁾억 원이다.", ""),
+        ("사업비는 71억 원이다.", "사업비는 71억⁴ 원이다.", ""),
+        ("사업비는 71원이다.", "사업비는 71⁴억 원이다.", "71원:missing"),
+        ("사업비는 714억 원이다.", "사업비는 71⁴억 원이다.", "714억 원:missing"),
+        ("관객은 12만 명이다.", "관객은 12³만 명이다.", ""),
+        ("관객은 12명이다.", "관객은 12³만 명이다.", "12명:missing"),
+        ("관객은 10만 명이다.", "관객은 10³만 명이다.", ""),
+        ("이용자는 54만 명이다.", "이용자는 540²⁾천 명이다.", ""),
+        ("매출은 1조 2,000억 원이다.", "매출은 1조⁵ 2,000억 원이다.", ""),
+        ("상담원은 310명이다.", "상담원은 310¹⁾명이다.", ""),
+        // Units that no list knows.
+        ("올해 신설된 학급은 18학급이다.", "올해 신설된 학급은 18²학급이다.", ""),
+        ("올해 신설된 학급은 18학급이다.", "올해 신설된 학급은 18²⁾학급이다.", ""),
+        ("한국은 3위였다.", "한국은 3²위였다.", ""),
+        ("한국은 2위였다.", "한국은 3²위였다.", "2위:label"),
+        ("고용률은 61.4%다.", "고용률은 61.4²%다.", ""),
+        ("신청자는 2026년에 늘었다.", "신청자는 2026³년에 늘었다.", ""),
+        // The article itself can hold one.
+        ("사업비는 71⁴억 원이다.", "사업비는 71억 원이다.", ""),
+        ("사업비는 72⁴억 원이다.", "사업비는 71억 원이다.", "72⁴억 원:missing"),
+    ]);
+    let sum = "사업비는 71⁴억 원, 운영비는 12²억 원이다.";
+    assert_eq!(calculated("둘의 차이는 59억 원이다.", sum), "59억 원 = 71억 원 - 12억 원 = 59억 원");
+    let values = |text: &str| -> Vec<f64> {
+        let figures = parse::read(&parse::fold(text));
+        figures.iter().flat_map(|figure| figure.amounts().map(|amount| amount.value)).collect()
+    };
+    for (power, read) in [
+        ("세포는 10⁶개다.", vec![10.0]),
+        ("세포는 10⁶ 개다.", vec![10.0]),
+        ("10⁶만큼 많다.", vec![10.0]),
+        ("3.2×10⁸명", vec![3.2, 10.0]),
+        ("넓이 3 m²다", vec![3.0]),
+        ("넓이 12km²다", vec![12e6]),
+    ] {
+        assert_eq!(values(power), read, "{power}");
+    }
+}
+
+/// An article can take an end or the level of an interval for the result.
+#[test]
+fn an_end_of_an_interval_is_no_result() {
+    let score = "평균 점수는 23.4점(95% 신뢰구간 21.8~25.0점)이었다.";
+    let pay = "평균 연봉은 4,120만원(95% 신뢰구간 3,930만~4,310만원)이었다.";
+    expect(&[
+        ("평균 점수는 25.0점이었다.", score, "25.0점:other-item"),
+        ("평균 점수는 21.8점이었다.", score, "21.8점:other-item"),
+        ("평균 점수는 25.0점이었다.", "평균 점수는 23.4점(95% CI, 21.8-25.0)이었다.", "25.0점:other-item"),
+        (
+            "평균 점수는 25.0점이었다.",
+            "평균 점수는 23.4점이었다. 95% 신뢰구간은 21.8점에서 25.0점 사이다.",
+            "25.0점:other-item",
+        ),
+        (
+            "평균 점수는 25.0점이었다.",
+            "구분\t수도권\t지방\n평균 점수\t23.4점\t22.1점\n95% 신뢰구간\t21.8~25.0점\t20.2~23.9점",
+            "25.0점:other-item",
+        ),
+        (
+            "평균 수면 시간은 7.1시간이었다.",
+            "평균 수면 시간은 6.8시간(95% 신뢰구간 6.5~7.1시간)이었다.",
+            "7.1시간:other-item",
+        ),
+        ("완치율은 90%였다.", "완치율은 72%로 나타났다. 90% 신뢰구간은 65%에서 78%까지다.", "90%:other-item"),
+        ("환자의 95%가 회복했다.", "환자의 61%가 회복했다(95% 신뢰구간 55~67).", "95%:other-item"),
+        ("평균 연봉은 4,310만원이었다.", pay, "4,310만원:other-item"),
+        ("평균 연봉은 3,930만원이었다.", pay, "3,930만원:other-item"),
+        ("임금을 인상한 뒤 평균 연봉은 4,310만원이었다.", pay, "4,310만원:other-item"),
+        ("정부가 예상한 대로 평균 점수는 25.0점이었다.", score, "25.0점:other-item"),
+        ("적용 범위는 넓어졌고 평균 점수는 25.0점이었다.", score, "25.0점:other-item"),
+        ("상한액을 낮췄는데도 평균 점수는 25.0점이었다.", score, "25.0점:other-item"),
+        // The sentence tells of the interval itself.
+        ("평균 연봉은 3,930만~4,310만원으로 추정된다.", pay, ""),
+        ("평균 연봉은 최대 4,310만원이다.", pay, ""),
+        ("추정 구간의 상한은 4,310만원이다.", pay, ""),
+        ("하한 3,930만원, 상한 4,310만원이다.", pay, ""),
+        ("평균 점수는 23.4점이었다.", score, ""),
+        ("신뢰구간은 21.8~25.0점이다.", score, ""),
+        ("95% 신뢰구간의 상한은 25.0점이다.", score, ""),
+        ("평균 점수는 최대 25.0점일 수 있다.", score, ""),
+        ("평균 점수는 21.8~25.0점으로 추정된다.", score, ""),
+        ("평균 점수는 21.8점에서 25.0점 사이다.", score, ""),
+        ("95% 신뢰수준에서 분석했다.", score, ""),
+        (
+            "수도권 평균 점수의 하한은 21.8점이다.",
+            "구분\t수도권\t지방\n평균 점수\t23.4점\t22.1점\n95% 신뢰구간\t21.8~25.0점\t20.2~23.9점",
+            "",
+        ),
+        // A ratio with the same digits is no share of another item.
+        ("치사율은 0.80%였다.", "치사율은 1.2%, 위험비는 0.80(95% CI 0.72-0.90)", "0.80%:other-item"),
+    ]);
+}
+
+/// A ratio beside another item explains nothing about the item of the sentence.
+#[test]
+fn a_ratio_explains_its_own_item_only() {
+    let two = "사망 위험비는 0.80(95% CI 0.72~0.90), 입원 위험비는 0.74(95% CI 0.60~0.88)였다.";
+    assert_eq!(calculated("입원 위험이 26% 낮았다.", two), "26% = 1 - 0.74 = 26%");
+    for sentence in [
+        "새 약은 사망을 20% 줄였다.",
+        "입원은 그대로였지만 사망 위험은 20% 낮았다.",
+        "사망 위험이 위약군보다 20% 낮았다.",
+        "20%의 사망 위험 감소를 보였다.",
+        "사망 위험 감소율은 20%다.",
+    ] {
+        assert_eq!(calculated(sentence, two), "20% = 1 - 0.80 = 20%", "{sentence}");
+    }
+    let twice = "HR for death 0.80 (95% CI 0.72-0.90). The lower risk of death (HR 0.80) was clear.";
+    assert_eq!(calculated("사망 위험이 20% 낮았다.", twice), "20% = 1 - 0.80 = 20%");
+    for (sentence, excerpt) in [
+        ("사망 위험이 26% 낮았다.", two),
+        ("감염 위험이 26% 낮았다.", two),
+        // Which of the two it is stands in English only.
+        ("암 위험을 26% 낮췄다.", "Stroke: HR 0.74 (95% CI 0.60-0.88). Cancer: HR 0.95 (95% CI 0.80-1.13)."),
+        (
+            "암 위험을 26% 낮췄다.",
+            "The hazard ratios were 0.74 (95% CI, 0.60-0.88) for stroke and 0.95 (95% CI, 0.80-1.13) for cancer.",
+        ),
+        (
+            "여성의 폐암 위험은 26% 낮았다.",
+            "남성의 오즈비는 0.74(95% CI 0.60~0.93), 여성의 오즈비는 1.02(95% CI 0.81~1.28)였다.",
+        ),
+        (
+            "65세 이상에서 심근경색 위험이 26% 감소했다.",
+            "65세 미만 위험비 0.74(95% CI 0.51-0.83), 65세 이상 위험비 0.97(95% CI 0.80-1.18)",
+        ),
+        // 신약군 stands beside one of them only, and that names no item.
+        (
+            "신약은 입원 위험을 26% 낮췄다.",
+            "사망은 신약군에서 적었다(위험비 0.74). 입원은 차이가 없었다(위험비 0.97).",
+        ),
+        ("신약은 재발 위험을 26% 낮췄다.", "신약군의 사망 위험비는 0.74, 대조군의 입원 위험비는 0.97이었다."),
+        ("사망 위험을 26% 낮췄다.", "구분\n위험비\n사망\n0.80\n입원\n0.74"),
+    ] {
+        assert_eq!(notes(sentence, excerpt), "26%:missing", "{sentence} {excerpt:?}");
+    }
+}
+
+/// Only a sentence that tells how much a risk fell means 1 - 0.80.
+#[test]
+fn a_ratio_explains_a_fall_only() {
+    let excerpt = "위험비 0.80 (95% CI 0.72-0.90)";
+    for sentence in [
+        "예방 효과는 20%다.",
+        "20%의 사망 위험 감소 효과를 보였다.",
+        "사망 위험이 위약군보다 20% 유의하게 낮았다.",
+        "심근경색이 20% 덜 발생했다.",
+        "이 약은 심근경색을 20% 예방했다.",
+        "재발률이 약 20% 줄었다.",
+        "사망 위험을 20%까지 낮춘다.",
+        "생존 기간을 늘리고 사망 위험을 20% 낮췄다.",
+    ] {
+        assert_eq!(calculated(sentence, excerpt), "20% = 1 - 0.80 = 20%", "{sentence}");
+    }
+    for sentence in [
+        // A rate, a share and a rise.
+        "사망률은 20%였다.",
+        "사망률은 20%로 낮아졌다.",
+        "사망률은 20%까지 떨어졌다.",
+        "전체 환자의 20%가 숨졌다.",
+        "환자의 20%가 부작용을 겪었다.",
+        "참가자의 20%는 여성이었다.",
+        "20%는 약을 줄였다.",
+        "이 약의 시장 점유율은 20%다.",
+        "사망 위험이 20% 커졌다.",
+        "사망 위험이 20% 뛰었다.",
+        "체중은 줄었지만 사망 위험은 20% 커졌다.",
+        // What fell is no risk.
+        "생존율이 20% 낮았다.",
+        "약값이 20% 떨어졌다.",
+        "통증이 20% 줄었다.",
+        "LDL을 20% 낮췄다.",
+        "참가자가 20% 줄었다.",
+        "비용 발생이 20% 줄었다.",
+        "매출 발생이 20% 줄었다.",
+        "입원 환자가 20% 줄었다.",
+        "병원 방문이 20% 줄었다.",
+        "흡연율이 20% 줄었다.",
+        "사망 위험이 큰 환자의 통증이 20% 줄었다.",
+        "위험이 큰 환자에서 LDL을 20% 낮췄다.",
+    ] {
+        assert_eq!(notes(sentence, excerpt), "20%:missing", "{sentence}");
+    }
+}
+
+#[test]
+fn other_ranges_keep_their_calculations() {
+    for (sentence, excerpt, expected) in [
+        ("격차는 2%포인트다.", "성장률 3~5%", "2%포인트 = 5% - 3% = 2%포인트"),
+        ("격차는 2억 원이다.", "비용 3억 원 ~ 5억 원", "2억 원 = 5억 원 - 3억 원 = 2억 원"),
+        (
+            "매출은 25% 늘었다.",
+            "매출 2024년 40억 원, 2025년 50억 원",
+            "25% = (50억 원(2025년) - 40억 원(2024년)) ÷ 40억 원(2024년) = 25%",
+        ),
+        ("최대 40% 낮다.", "단가 3~5만 원", "40% = (5만 원 - 3만 원) ÷ 5만 원 = 40%"),
+        ("격차는 4%포인트다.", "찬성 52%, 반대 48% (95% 신뢰수준)", "4%포인트 = 52% - 48% = 4%포인트"),
+        ("격차는 2억 원이다.", "CI 교체 비용 3억 원, 5억 원", "2억 원 = 5억 원 - 3억 원 = 2억 원"),
+        // The name of an interval, and then figures of another thing.
+        (
+            "지지율이 5%포인트 떨어졌다.",
+            "95% 신뢰구간에서 지지율은 45%에서 40%로 내렸다.",
+            "5%포인트 = 45% - 40% = 5%포인트",
+        ),
+        (
+            "환자는 25% 줄었다.",
+            "95% 신뢰구간에서 환자는 120명에서 90명으로 줄었다.",
+            "25% = (120명 - 90명) ÷ 120명 = 25%",
+        ),
+        (
+            "지원자가 20% 줄었다.",
+            "(95% 신뢰구간) 지원자 500명에서 400명으로",
+            "20% = (500명 - 400명) ÷ 500명 = 20%",
+        ),
+        ("격차는 4%포인트다.", "95% 신뢰구간 기준 찬성 52%, 48% 반대", "4%포인트 = 52% - 48% = 4%포인트"),
+        // HR is a department here.
+        (
+            "비용이 20% 줄었다.",
+            "부서\tHR\tIT\n작년\t5.0\t3.0\n올해\t4.0\t2.0",
+            "20% = (5.0 - 4.0) ÷ 5.0 = 20%",
+        ),
+    ] {
+        assert_eq!(calculated(sentence, excerpt), expected, "{sentence}");
+    }
+}

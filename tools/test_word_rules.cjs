@@ -156,3 +156,65 @@ test('예전 경계로 저장한 판단은 글이 그대로인 행에만 다시 
     ['“도로를 넓혔다.” 구 관계자는 말했다.', 'pending'], ['도서관은 문을 닫았다.', 'held']]);
   assert.match(rows[1].reviewNote, /달라졌습니다/);
 });
+
+test('단정한 말은 어떤 전달 동사가 와도 확인과 충돌을 똑같이 기록할 수 있다', () => {
+  const said = '청년 실업률이 7%까지 올랐다';
+  const verdict = (text, contentStatus) => {
+    try {
+      return decide(row(text), {...decision, status: 'attribution', contentStatus, contentSourceIds: ['table'], contentChecked: true,
+        contentReason: '통계표와 대조했다.'}, sources).contentStatus;
+    } catch (error) { return error.message; }
+  };
+  const verbs = ['말했다', '밝혔다', '주장했다', '강조했다', '설명했다', '반박했다', '답했다', '전했다', '덧붙였다', '발표했다',
+    '했다', '비판했다', '지적했다', '썼다', '적었다', '꼬집었다', '우려했다', '호소했다', '토로했다', '일갈했다', '폭로했다', '날을 세웠다',
+    '경고했다', '몰아붙였다', '정부를 비판했다'];
+  for (const text of [...verbs.map(verb => `박 의원은 “${said}”고 ${verb}.`), ...verbs.map(verb => `박 의원은 ${said}고 ${verb}.`),
+    `“${said}”고 박 의원은 비판했다.`, '장관은 “우리 수출은 세계 6위”라고 말했다.', '박 의원은 “우리 시 재정자립도는 전국 최고”라고 했다.',
+    '박 의원은 “주민 90%가 찬성”이라고 썼다.', '박 의원은 “돈을 받지 않았다”고 적었다.']) {
+    for (const status of ['supported', 'contradicted']) assert.equal(verdict(text, status), status, text);
+  }
+  // No record contradicts a request, a question, a promise or a feeling. The refusal names the words.
+  for (const [text, words] of [[`박 의원은 “${said}”고 촉구했다.`, '촉구했다'], ['박 의원은 “예산을 늘려야 한다”고 호소했다.', '늘려야 한다'],
+    ['박 의원은 “왜 요금만 오르나”라고 비판했다.', '오르나'], ['박 의원은 “마음이 아프다”고 했다.', '아프다'],
+    ['박 의원은 “실업률은 7%이고 물가도 올랐다”고 지적했다.', '7%이고'], ['박 의원은 “무능한 정부다”라고 썼다.', '무능'],
+    ['박 의원은 “사랑한다”고 적었다.', '사랑한다'], ['박 의원은 “꼭 우승한다”고 했다.', '꼭 우승한다'],
+    ['박 의원은 “출마할 뜻이 있다”고 했다.', '출마할 뜻이'], ['박 의원은 “지방이 사라질지 모른다”고 우려했다.', '사라질지 모른다'],
+    [`박 의원은 “${said}”고 말한 장관을 비판했다.`, '말한 장관을 비판했다']]) {
+    assert.match(verdict(text, 'contradicted'), new RegExp(`이 문장은 ‘${words}’ 때문에`), text);
+  }
+  // The words before the speech take nothing from it, and no refusal blames them.
+  for (const speaker of ['하지만 그는', '또한 그는', '그러면서 박 의원은', '아울러 그는', '익명을 요구한 간부는', '회의에 참석한 위원은']) {
+    for (const text of [`${speaker} “${said}”고 비판했다.`, `${speaker} ${said}고 지적했다.`]) assert.equal(verdict(text, 'contradicted'), 'contradicted', text);
+  }
+  for (const text of ['노조는 “회사가 먼저 사과할 일”이라고 했다.', '박 의원은 “이제는 국회가 나설 때”라고 했다.', '박 의원은 “상대 공약은 헛소리”라고 했다.',
+    `시장은 창고가 무너진 자리에서 “${said}”고 비판했다.`]) assert.match(verdict(text, 'contradicted'), /부인·질문·약속/, text);
+  for (const text of [`박 의원은 “${said}”고 되물었다.`, '박 의원은 “예산을 늘리겠다”고 약속했다.', `박 의원은 “${said}”고 말하지 않았다.`]) {
+    assert.match(verdict(text, 'contradicted'), /부인·질문·약속/, text);
+  }
+});
+
+test('정책이나 금액을 평가한 짧은 문장은 수치가 있어도 의견으로 고를 수 있고, 행위나 규정이 든 문장은 그럴 수 없다', () => {
+  const line = '확인할 사실일 수 있는 말: ';
+  for (const [text, word] of [['요금 인상은 너무 성급했다.', '인상'], ['이번 감액은 납득하기 어렵다.', '감액'], ['예산 삭감은 어리석은 선택이다.', '삭감'],
+    ['예산 300억 원은 지나치다.', '300억'], ['정부는 요금 인상을 철회해야 한다.', '인상']]) {
+    const {allowedStatuses, hints} = row(text);
+    assert.ok(allowedStatuses.includes('opinion'), text);
+    assert.equal(hints.at(-1), `${line}‘${word}’. 문장 전체가 의견일 때만 ‘의견·가치판단’을 고르세요.`);
+    assert.equal(decide(row(text), {...decision, status: 'opinion', reason: '필자의 평가다.'}, sources).status, 'opinion');
+  }
+  for (const text of ['이사장은 기금 2억 원을 빼돌렸다.', '김 의원은 표결에 불참했다.', '회식비 300만 원을 업체에 떠넘겼다.', '시장의 횡령 의혹이 있다.',
+    '체포된 김 씨는 상습범이다.', '교육청은 폭력 신고 5건을 덮었다.', '요금을 5% 인상했다.',
+    '구조 요청 3건을 무시한 해경은 무능하다.', '성금 6억 원의 행방이 묘연하다.', '협회가 심판 2명을 매수한 것은 스포츠에 대한 모독이다.',
+    '측근에게 준 보조금 3억 원은 부당하다.', '법안 통과에는 180석이 필요하다.', '이 시설은 2년마다 점검을 받아야 한다.', '출산율 감소는 농촌에서 더 심각하다.']) {
+    const {allowedStatuses, hints} = row(text);
+    assert.ok(!allowedStatuses.includes('opinion') && !hints.some(hint => hint.startsWith(line)), text);
+    assert.throws(() => decide(row(text), {...decision, status: 'opinion', reason: '필자의 평가다.'}, sources), text);
+  }
+  assert.equal(row('요금을 5% 인상했다.').allowedStatuses[0], 'fact');
+});
+
+test('숫자 1만 6천 자가 이어져도 금방 읽는다', () => {
+  const start = performance.now();
+  assert.ok(row(`예산 ${'1'.repeat(16000)}억 원은 너무 크다.`).hints.at(-1).endsWith('고르세요.'));
+  assert.ok(performance.now() - start < 1500, `${performance.now() - start} ms`);
+});

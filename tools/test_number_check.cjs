@@ -30,6 +30,22 @@ test('위치는 이모지와 전각 숫자가 있어도 화면의 글자 위치�
   for (const note of found) assert.equal(sentence.slice(note.start, note.end), note.text);
 });
 
+test('작은 숫자로 적은 각주 번호와 지수는 수치에 붙이지 않는다', () => {
+  const page = '상담원은 310¹⁾명이고 버스는 7³대다. 고용률은 61.4²%, 터는 10³㎡다. 옛 버스는 73대다.';
+  const marked = page.replace(' 옛 버스는 73대다.', '');
+  for (const right of ['상담원은 310명이다.', '버스는 7대다.', '고용률은 61.4%다.']) assert.deepEqual(notes(right, marked), [], right);
+  assert.deepEqual(['상담원은 3101명이다.', '버스는 73대다.', '고용률은 61.42%다.', '터는 103㎡다.'].map(wrong => notes(wrong, marked)),
+    [['3101명 missing'], ['73대 missing'], ['61.42% missing'], ['103㎡ missing']]);
+  assert.deepEqual(notes('버스는 73대다.', page), []);
+  // A note can also stand between a figure and 억 or 만. A raised digit behind 10 is a power.
+  for (const [excerpt, right, wrong] of [['사업비는 71⁴억 원이다.', '71억 원', '71원'], ['사업비는 71¹⁾억 원이다.', '71억 원', '714억 원'],
+    ['관객은 12³만 명이다.', '12만 명', '12명'], ['세포는 10⁶개다.', '10개', '106개']]) {
+    const say = value => notes(excerpt.replace(/\d.*(?=[이]?다\.$)/, value), excerpt);
+    assert.deepEqual(say(right), [], excerpt);
+    assert.deepEqual(say(wrong), [wrong + ' missing'], excerpt);
+  }
+});
+
 test('단위·표기·반올림이 달라도 같은 값이면 찾은 것으로 본다', () => {
   assert.deepEqual(notes('예산은 38억 원이다.', '(단위: 백만원)\n예산 3,800'), []);
   assert.deepEqual(notes('804만 5천여 명이 탔다.', '승객 8,045,120명'), []);
@@ -151,4 +167,42 @@ test('기사 날짜가 없거나 연월일이 아니면 날짜를 주지 않은 
     assert.deepEqual(numberCheck(sentence, [visitors], date), plain, String(date));
   }
   for (const date of ['2026-05-04', '2026.5.4.', '2026/5/4', '2026년 5월 4일', '2026-05-04 지면 12면']) assert.equal(articleYear(date), 2026, date);
+});
+
+test('신뢰구간과 p값은 계산에 쓰지 않고, 위험비는 1에서 뺀 값만 설명한다', () => {
+  for (const excerpt of ['hazard ratio, 0.80; 95% confidence interval [CI], 0.72 to 0.90', '위험비 0.80(95% 신뢰구간 0.72~0.90)',
+    'Death occurred in 412 of 3,010 patients in the drug group and in 503 of 3,005 in the placebo group (hazard ratio, 0.80; 95% confidence interval [CI], 0.72 to 0.90; P<0.001).',
+    'A primary end-point event occurred in 569 of 8803 patients (6.5%) and in 701 of 8801 (8.0%) (hazard ratio, 0.80; 95% CI, 0.72 to 0.90; P<0.001).',
+    'Death occurred in 40 patients (0.5%) in the drug group (hazard ratio, 0.80; 95% CI, 0.72 to 0.90).',
+    '구분\t위험비\t95% 신뢰구간\n사망\t0.80\t0.72-0.90\n입원\t0.74\t0.60-0.88']) {
+    assert.deepEqual(how('새 약은 사망 위험을 20% 낮췄다.', excerpt), ['1 - 0.80 = 20%'], excerpt);
+    for (const wrong of ['10%', '11%', '15%', '60%']) {
+      assert.deepEqual(notes(`새 약은 사망 위험을 ${wrong} 낮췄다.`, excerpt), [wrong + ' missing'], excerpt);
+      assert.deepEqual(how(`새 약은 사망 위험을 ${wrong} 낮췄다.`, excerpt), []);
+    }
+  }
+  // A rate, a share and a rise are no lower risk.
+  for (const sentence of ['사망률은 20%였다.', '환자의 20%가 부작용을 겪었다.', '사망 위험이 20% 커졌다.']) {
+    assert.deepEqual(notes(sentence, '위험비 0.80 (95% CI 0.72-0.90)'), ['20% missing'], sentence);
+  }
+  // What fell is no risk, or the ratio is that of another item.
+  const two = '심혈관 사망의 위험비는 0.74(95% CI 0.60-0.88), 심부전 입원의 위험비는 0.91(95% CI 0.80-1.04)이었다.';
+  for (const [sentence, excerpt] of [['통증이 26% 줄었다.', '위험비 0.74 (95% CI 0.60-0.88)'], ['LDL을 26% 낮췄다.', '위험비 0.74 (95% CI 0.60-0.88)'],
+    ['심부전 입원을 26% 줄였다.', two], ['암 위험을 26% 낮췄다.', 'Stroke: HR 0.74 (95% CI 0.60-0.88). Cancer: HR 0.95 (95% CI 0.80-1.13).']]) {
+    assert.deepEqual(notes(sentence, excerpt), ['26% missing'], sentence);
+  }
+  assert.deepEqual(how('심부전 입원을 9% 줄였다.', two), ['1 - 0.91 = 9%']);
+  assert.deepEqual(how('격차는 2%포인트다.', '성장률 3~5%'), ['5% - 3% = 2%포인트']);
+  assert.deepEqual(how('환자는 25% 줄었다.', '95% 신뢰구간에서 환자는 120명에서 90명으로 줄었다.'), ['(120명 - 90명) ÷ 120명 = 25%']);
+});
+
+test('신뢰구간의 끝 값이나 신뢰수준을 결과로 적으면 다른 항목의 수치라고 알린다', () => {
+  const score = '평균 점수는 23.4점(95% 신뢰구간 21.8~25.0점)이었다.';
+  for (const [sentence, excerpt, figure] of [['평균 점수는 25.0점이었다.', score, '25.0점'], ['평균 점수는 21.8점이었다.', score, '21.8점'],
+    ['환자의 95%가 회복했다.', '환자의 61%가 회복했다(95% 신뢰구간 55~67).', '95%'],
+    ['평균 점수는 25.0점이었다.', '구분\t수도권\t지방\n평균 점수\t23.4점\t22.1점\n95% 신뢰구간\t21.8~25.0점\t20.2~23.9점', '25.0점']]) {
+    assert.deepEqual(notes(sentence, excerpt), [figure + ' other-item'], sentence);
+  }
+  for (const sentence of ['평균 점수는 23.4점이었다.', '신뢰구간은 21.8~25.0점이다.', '신뢰구간의 상한은 25.0점이다.', '평균 점수는 최대 25.0점일 수 있다.',
+    '평균 점수는 21.8~25.0점으로 추정된다.']) assert.deepEqual(notes(sentence, score), [], sentence);
 });

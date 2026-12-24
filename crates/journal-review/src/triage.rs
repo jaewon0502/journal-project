@@ -1,10 +1,12 @@
 //! What an editor should check in a passage, and which verdicts fit it.
 
+mod policy;
 mod poll;
 
 use crate::decision::{divides_reported_words, is_byline_or_credit, require_reported_fact};
 use crate::reading;
 use crate::segments::subjects_of;
+use crate::study;
 use crate::verdict::Status;
 use crate::wording::{
     accuses, allegation, alleges, amount, attributed, duty, event_fact, has_assessment, is_office, judges,
@@ -91,16 +93,20 @@ fn passes_on(text: &str) -> bool {
     [clause, stance, survey].iter().any(|re| re.test(text))
 }
 
+/// How the line begins that names the words of a record in what may be an opinion.
+const CHECKABLE: &str = "확인할 사실일 수 있는 말";
+
 /// Read a passage. `previous` is the passage before it in the same paragraph, or empty.
 pub(crate) fn triage(text: &str, previous: &str) -> Triage {
     let (speech, suspicion) = (reports_speech(text), allegation().test(text));
     let (number, evaluation) = (quantitative().test(text), has_assessment(text));
     let event = event_fact().test(text);
+    let opinion = (number || event) && may_be_an_opinion(text, speech || suspicion);
     let (judgment, passed_on) = (judges(text) || duty(text), !speech && passes_on(text));
     let figure_hint = poll::review_hint(text, previous)
         .or_else(|| amount(text).then(|| "수치의 기간, 단위, 분모와 비교 기준을 확인하세요.".into()));
     let hint = |shown: bool, hint: &str| shown.then(|| hint.to_owned());
-    let hints = [
+    let mut hints: Vec<_> = [
         hint(
             speech,
             "누가 누구에 대해 어떤 말을 했는지 원발언과 대조하세요. 발언 내용 자체의 사실성은 별도 쟁점입니다.",
@@ -116,7 +122,10 @@ pub(crate) fn triage(text: &str, previous: &str) -> Triage {
             judgment && (amount(text) || event),
             "같은 문장에 확인할 사실과 평가 표현이 있습니다. 확인한 구절을 지정하세요.",
         ),
-    ];
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let mut allowed_statuses = by_words(text, speech, suspicion, evaluation, number || event);
     let mut offer = |status, first: bool| {
         if !allowed_statuses.contains(&status) {
@@ -140,11 +149,35 @@ pub(crate) fn triage(text: &str, previous: &str) -> Triage {
         offer(Status::Attribution, false);
     } else if !speech && !duty(text) && reading::only_nonfactual(text) {
         offer(Status::Opinion, false);
+    } else if opinion {
+        offer(Status::Opinion, false);
+        hints.push(format!(
+            "{CHECKABLE}: {}. 문장 전체가 의견일 때만 ‘의견·가치판단’을 고르세요.",
+            words_of_a_record(text)
+        ));
     }
     if is_byline_or_credit(text) {
         offer(Status::NoClaim, false);
     }
-    Triage { hints: hints.into_iter().flatten().collect(), allowed_statuses }
+    Triage { hints, allowed_statuses }
+}
+
+/// Whether a sentence with a figure or a word such as 인상 can still be an opinion of the article. An
+/// allegation never is one.
+fn may_be_an_opinion(text: &str, reported: bool) -> bool {
+    !(study::is_measured() || reported || accuses(text)) && policy::is_weighed(text)
+}
+
+/// The first event and the first figure, as the text writes them: ‘인상’, ‘1,200억’.
+fn words_of_a_record(text: &str) -> String {
+    let event = event_fact().exec(text).map(|event| format!("‘{}’", event.all()));
+    let figure = quantitative().exec(text).map(|unit| {
+        // The pattern begins at the last digit.
+        let whole = |c: char| c.is_ascii_digit() || c == ',' || c == '.';
+        let start = text[..unit.start()].trim_end_matches(whole).len();
+        format!("‘{}’", &text[start..unit.end()])
+    });
+    event.into_iter().chain(figure).collect::<Vec<_>>().join(", ")
 }
 
 /// The verdicts by the listed words alone. `triage` only adds to them: a verdict that an editor
@@ -546,6 +579,218 @@ mod tests {
         ] {
             assert_eq!(triage(text, "").allowed_statuses.contains(&Status::Opinion), opinion, "{text}");
         }
+    }
+
+    /// A word such as 인상 or an amount does not make a fact of a plain opinion on a policy. The editor
+    /// learns which word may be one.
+    #[test]
+    fn a_plain_opinion_on_a_policy_can_hold_a_word_of_a_record() {
+        for (text, words) in [
+            ("요금 인상은 너무 성급했다.", "‘인상’"),
+            ("요금 인상은 부당하다.", "‘인상’"),
+            ("버스 요금 인상 시기는 적절하지 않다.", "‘인상’"),
+            ("예산 삭감은 어리석은 선택이다.", "‘삭감’"),
+            ("정부의 연금 삭감은 지나친 처사였다.", "‘삭감’"),
+            ("보조금 폐지는 아쉽다.", "‘폐지’"),
+            ("이번 감액은 납득하기 어렵다.", "‘감액’"),
+            ("예산 1,200억 원이 아깝다.", "‘1,200억’"),
+            ("인상 폭 5%는 너무 크다.", "‘인상’, ‘5%’"),
+            ("늘어난 예산 300억 원은 지나치다.", "‘300억’"),
+            ("5% 오른 요금은 너무 비싸다.", "‘5%’"),
+            ("요금 인상은 서민에게 너무 가혹하다.", "‘인상’"),
+            ("예산 300억 원은 턱없이 부족하다.", "‘300억’"),
+            ("의대 정원 200명 증원은 무리한 정책이다.", "‘200명’"),
+            ("정부는 요금 인상을 철회해야 한다.", "‘인상’"),
+            ("해솔시는 요금 인상을 당장 철회해야 한다.", "‘인상’"),
+            ("구의회는 5% 인상안을 다시 줄여야 합니다.", "‘인상’, ‘5%’"),
+        ] {
+            let Triage { hints, allowed_statuses } = triage(text, "");
+            assert!(allowed_statuses.contains(&Status::Opinion), "{text}");
+            let line = format!("{CHECKABLE}: {words}. ");
+            assert!(hints.iter().any(|hint| hint.starts_with(&line)), "{text} {hints:?}");
+        }
+    }
+
+    /// The same words in a fact offer no opinion, and so the line about it does not appear.
+    #[test]
+    fn a_record_is_no_opinion() {
+        for text in [
+            "요금을 5% 인상했다.",
+            "구는 요금을 5% 인상했다.",
+            "의회는 예산 3억 원을 삭감했다.",
+            "조례안은 표결에서 부결됐다.",
+            "참여자는 50명이다.",
+            "난방비가 3만 원 더 들었다.",
+            "구는 도로 3곳을 고칠 예정이다.",
+            "해솔읍은 누리읍보다 신청자가 22명 많다.",
+            "인구가 3만 명으로 적다.",
+            "사업자는 3월까지 다시 등록해야 한다.",
+            "요금이 5% 올랐고 서비스는 형편없다.",
+            // Rules and thresholds.
+            "법안 통과에는 180석이 필요하다.",
+            "의결에는 과반이 필요하다.",
+            "합격하려면 60점이 필요하다.",
+            "이 약은 하루 2회 먹어야 한다.",
+            "이 시설은 2년마다 점검을 받아야 한다.",
+            "신청자는 소득이 200만 원보다 적어야 한다.",
+            "표결은 무기명으로 해야 한다.",
+            "이번 인상분은 9월 고지서에 반영돼야 한다.",
+            "항소는 선고 뒤 7일 안에 해야 한다.",
+            "시는 3월까지 요금을 5% 인하해야 한다.",
+            "회사는 배출량 5%를 줄여야 한다.",
+            "부결된 안건은 다음 회기에 다시 올릴 수 없다.",
+            // Facts that are compared or measured.
+            "이번 인상 폭은 역대 가장 크다.",
+            "요금 인상 폭은 크다.",
+            "올해 예산 300억 원은 지난해보다 많다.",
+            "출산율 감소는 농촌에서 더 심각하다.",
+            "이 병은 감염자의 3%만 숨질 만큼 치명률이 낮다.",
+            "통과 기준은 60점이다.",
+        ] {
+            let Triage { hints, allowed_statuses } = triage(text, "");
+            assert!(!allowed_statuses.contains(&Status::Opinion), "{text}");
+            assert!(!hints.iter().any(|hint| hint.starts_with(CHECKABLE)), "{text}");
+        }
+        assert_eq!(first_status("구는 요금을 5% 인상했다."), Status::Fact);
+    }
+
+    /// An allegation, and what the article says that a person did, is never only an opinion.
+    #[test]
+    fn an_accusation_is_not_closed_as_an_opinion() {
+        for text in [
+            "시장의 횡령 의혹이 있다.",
+            "이사장은 기금 2억 원을 빼돌렸다.",
+            "구청장은 업자에게서 3억 원을 받았다.",
+            "군수가 조카를 군청에 앉히고 3억 원을 줬다.",
+            "김 의원은 표결에 불참했다.",
+            "이 의원(가온구)이 표결 직전 자리를 떴다.",
+            "점장은 수당 200만 원을 안 줬다.",
+            "코치는 선수 3명을 때렸다.",
+            "군수가 업자에게 준 3억 원은 부끄러운 돈이다.",
+            "회사는 수당 2억 원을 주지 않고 문을 닫았다.",
+            "교장은 5년째 결과를 감추고 있다.",
+            "회사는 5년째 수당을 주지 않는다.",
+            "직원 2명이 사장에게 맞았다.",
+            "회식비 300만 원을 업체에 떠넘겼다.",
+            "직원 2명을 이유 없이 내보냈다.",
+            "코치에게 5년간 맞았다.",
+            "김 의원도 표결에 불참했다.",
+            "위원장 측이 표결을 막았다.",
+            "경찰은 3일 김 씨를 체포했다.",
+            "김 씨는 3일 구속됐다.",
+            "노조가 낸 3억 원을 위원장이 썼다.",
+            "검찰은 횡령 혐의로 시장을 기소했다.",
+            // Nobody acts here, and still the sentence points at a person or at missing money.
+            "이 5억 원은 군수의 주머니로 갔다.",
+            "공금 3억 원이 사라졌다.",
+            "기금 2억 원이 이사장 계좌에서 나왔다.",
+            "업자의 돈 3억 원이 시장 측근에게 흘러갔다.",
+            "회사 돈 3억 원은 대표의 빚을 갚는 데 쓰였다.",
+            "표결 전날 업자의 봉투가 돌았다.",
+            "인상안 뒤에는 업자의 돈이 있다.",
+            "시장 부인의 땅은 도입 직전 두 배로 올랐다.",
+            "이 계약 3건은 모두 시장 친척의 것이다.",
+            "2024년 인사는 돈으로 산 자리였다.",
+            "박 의원의 3억 원 땅은 부끄러운 투기다.",
+            "박 의원은 3억 원 투기꾼이다.",
+            "시장은 5년째 업자의 하수인이다.",
+            "김 의원의 표결 불참은 다섯 번째다.",
+            // The judgment holds the act, or is a guess about it.
+            "조카 3명을 채용한 이사장은 뻔뻔하다.",
+            "3억 원을 챙긴 시장의 행동은 부끄럽다.",
+            "시장은 업자에게 받은 3억 원을 돌려줘야 한다.",
+            "시장이 3억 원을 쓴 게 분명하다.",
+            "시장의 3억 원은 수상하다.",
+            // The list of persons does not hold these.
+            "점주는 알바생 시급 3만 원을 깎았다.",
+            "목사가 헌금 7억 원으로 집을 샀다.",
+            "점주는 알바 시급 3만 원을 떼고도 당당하다.",
+            "유튜버는 3년째 가짜 뉴스를 퍼뜨린다.",
+            // The act stands inside a demand, and 가깝다 or 핵심 tells of ties.
+            "시장은 표결에 불참한 이유를 밝혀야 한다.",
+            "구청은 3년간 숨겨 온 사실을 밝혀야 한다.",
+            "시장과 업자는 5년째 가깝다.",
+            "체포된 김 씨는 조직의 핵심이다.",
+            "그 3억 원은 김 의원의 것이 아니다.",
+            // A name of one syllable, or a label.
+            "체포된 김 씨는 상습범이다.",
+            "표결에서 드러났듯 그는 배신자다.",
+            "사망자 3명은 병원의 잘못이다.",
+            // Nobody is named, or an office acts.
+            "채용 3건은 모두 짜고 친 판이다.",
+            "선고 전날 판결문이 새어 나갔다.",
+            "2024년 입찰은 처음부터 각본대로였다.",
+            "3년치 장부가 비어 있다.",
+            "유해 물질이 기준치의 3배였다.",
+            "봉투를 돌린 2024년 선거는 부끄러운 과거다.",
+            "돈으로 산 표결은 부끄러운 일이다.",
+            "경찰은 신고 3건을 접수하지 않았다.",
+            "교육청은 폭력 신고 5건을 덮었다.",
+            "시의회는 표결 결과를 바꿔 적었다.",
+            "구청은 인상분 2억 원을 회식비로 썼다.",
+            // 집행부 is somebody, too.
+            "집행부가 투표함을 바꿔치기했다.",
+            "노조 집행부는 조합비로 술을 마셨다.",
+            "집행부 간부가 조합원을 밀쳤다.",
+            "집행부는 회의록을 없앴다.",
+            "집행부가 서류를 태웠다.",
+            "집행부는 조합비 3억 원을 쓴 이유를 밝혀야 한다.",
+            "조합비로 술을 마신 집행부는 부끄럽다.",
+            "집행부가 명단을 업자에게 넘긴 것은 부끄러운 일이다.",
+            // The act stands before the judgment, as a verb or as a noun.
+            "구조 요청 3건을 무시한 해경은 무능하다.",
+            "신고 11건을 무시한 경찰은 부끄러워해야 한다.",
+            "협회가 심판 2명을 매수한 것은 스포츠에 대한 모독이다.",
+            "원전 부품 7건의 성적서가 가짜인 것은 심각하다.",
+            "공사비 12억 원을 부풀린 책임을 져야 한다.",
+            "성금 6억 원의 행방이 묘연하다.",
+            "성금 6억 원의 행방을 밝혀야 한다.",
+            "본사의 횡포로 가맹점 50곳이 문을 닫은 것은 비극이다.",
+            "측근 잔치에 쏟아부은 예산 40억 원이 아깝다.",
+            "요금 인상 뒤에 숨은 리베이트를 밝혀야 한다.",
+            "이 사업가의 10억 원 기부는 표를 사려는 꼼수다.",
+            "적자 300억 원에 성과급 잔치라니 한심하다.",
+            "측근에게 준 보조금 3억 원은 부당하다.",
+            "시장 친척 회사 보조금 3억 원은 지나치다.",
+            "업자를 위한 요금 인상은 부당하다.",
+            "친구의 보조금 3억 원은 부당하다.",
+            "사장의 수당 3억 원은 지나치다.",
+            "지원금 3명은 너무 많다.",
+        ] {
+            assert!(!triage(text, "").allowed_statuses.contains(&Status::Opinion), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_study_keeps_the_offers_that_it_was_measured_with() {
+        study::with_measured_rules(|| {
+            for text in [
+                "요금 인상은 너무 성급했다.",
+                "정부는 요금 인상을 철회해야 한다.",
+                "예산 삭감은 어리석은 선택이다.",
+            ] {
+                let Triage { hints, allowed_statuses } = triage(text, "");
+                assert!(!allowed_statuses.contains(&Status::Opinion), "{text}");
+                assert!(!hints.iter().any(|hint| hint.starts_with(CHECKABLE)), "{text}");
+            }
+            let text = "이번 추위로 난방비가 3만 원 더 들겠다.";
+            assert!(triage(text, "").allowed_statuses.contains(&Status::Opinion));
+        });
+    }
+
+    /// A pasted table can hold thousands of digits in a row.
+    #[test]
+    fn a_long_figure_takes_no_quadratic_time() {
+        let digits = "1".repeat(16_000);
+        let start = std::time::Instant::now();
+        for text in [
+            format!("예산 {digits}억 원은 너무 크다."),
+            format!("예산 {}3억 원은 너무 크다.", "1,".repeat(8_000)),
+        ] {
+            let hints = triage(&text, "").hints;
+            assert!(hints.iter().any(|hint| hint.starts_with(CHECKABLE) && hint.contains("억’")));
+        }
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
     }
 
     /// Whatever the wording, no verdict of the listed words is lost.

@@ -8,6 +8,7 @@ use crate::loose::{self, Field};
 use crate::report::{AttributionDraft, Row};
 use crate::source::Catalog;
 use crate::speech::{REPEATED_SPEECH_NOTE, repeats_speech};
+use crate::study::under_earlier_rules;
 use crate::verdict::{Judgment, RowStatus, Status};
 use journal_source::js::unique;
 use journal_source::re;
@@ -79,9 +80,9 @@ pub enum Standing {
     /// Repeating the check gives the same record. The source list may have changed:
     /// compare the bindings.
     Verified(Receipt),
-    /// The receipt and its cited sources are unaltered, but today's word rules refuse the
-    /// verdict or derive other words from the passage. It can be a prior decision with a note
-    /// of its own, and never the verdict of the row.
+    /// The receipt and its cited sources are unaltered, but today's rules refuse the verdict or
+    /// derive other words from the passage. It can be a prior decision with a note of its own,
+    /// and never the verdict of the row.
     RulesChanged(Receipt),
     /// The receipt is unaltered, but the source list changed and now shows that a source for
     /// the content is the speech record again.
@@ -147,7 +148,8 @@ impl SavedReceipt {
     /// still independent of the speech. The source list may have changed.
     ///
     /// It does not ask whether the word rules still allow the verdict. It repeats the check of
-    /// the sources, because `judge` stops at its first refusal.
+    /// the sources, because `judge` stops at its first refusal. That a copy in a web archive is the
+    /// page itself is a later rule, and the editor could not know it.
     fn intact(&self, row: &Row, catalog: &Catalog) -> Option<Receipt> {
         let same_row = self.row_id == row.id
             && self.protocol.text() == PROTOCOL
@@ -156,7 +158,7 @@ impl SavedReceipt {
         let (content_ids, speech_ids) = (judgment.content_source_ids(), &judgment.source_ids);
         let is_attribution = judgment.status() == Status::Attribution;
         let check = if is_attribution { require_independent } else { require_other_evidence };
-        check(content_ids, speech_ids, catalog).ok()?;
+        under_earlier_rules(|| check(content_ids, speech_ids, catalog)).ok()?;
         self.receipt(row, judgment.clone(), catalog)
             .filter(|_| !repeats_speech(content_ids, speech_ids, catalog))
     }
@@ -171,8 +173,12 @@ impl SavedReceipt {
         let judgment = match judge(&row.text, &row.allowed_statuses, &self.decision, catalog) {
             Ok(judgment) => Some(judgment),
             Err(refusal) if refusal.kind == RefusalKind::WordRule => None,
-            Err(refusal) if refusal.kind == RefusalKind::Independence && self.is_older_list(row, catalog) => {
-                return Standing::Linked;
+            Err(refusal) if refusal.kind == RefusalKind::Independence => {
+                return match self.intact(row, catalog) {
+                    Some(receipt) => Standing::RulesChanged(receipt),
+                    None if self.is_older_list(row, catalog) => Standing::Linked,
+                    None => Standing::Invalid,
+                };
             }
             Err(_) => return Standing::Invalid,
         };
@@ -469,6 +475,43 @@ mod tests {
             altered["contentRecordChecked"] = value;
             assert_eq!(saved(&altered).standing(&row, &catalog), Standing::Invalid);
         }
+    }
+
+    /// Before the rule on web archives such a copy could be the second source.
+    #[test]
+    fn a_record_with_an_archived_copy_comes_back_as_an_earlier_decision() {
+        let source = |id: &str, url: &str, excerpt: &str| json!({"id": id, "url": url, "locator": "1쪽", "version": "확정", "excerpt": excerpt});
+        let page = "https://a.example/brief/9";
+        let speech = source("speech", page, "시장: 참여자는 50명이다.");
+        let copy = source("copy", &format!("https://web.archive.org/web/2026/{page}"), "명부 · 참여자 50명");
+        let list =
+            |sources: &[&Value]| Catalog::read(&json!(sources)).unwrap_or_else(|error| panic!("{error}"));
+        let catalog = list(&[&speech, &copy]);
+        let row = |catalog: &Catalog| {
+            prepare("시장은 “참여자는 50명이다.”라고 말했다.", catalog, &[]).rows.remove(0)
+        };
+        let input = json!({"status": "attribution", "sourceIds": ["speech"], "reason": "대조했다", "acknowledged": true, "contentStatus": "supported", "contentChecked": true, "contentReason": "명부와 같다", "contentSourceIds": ["copy"]});
+        let decided = || decide(&row(&catalog), &DecisionInput::read(&input), &catalog, Timestamp(0));
+        assert!(decided().is_err_and(|error| error.to_string().contains("다른 원자료")));
+        let receipt = under_earlier_rules(decided).unwrap_or_else(|error| panic!("{error}"));
+        let other = source("plan", "https://b.example/", "다음 모집은 6월");
+        for (catalog, note) in [
+            (list(&[&speech, &copy]), RULES_NOTE.to_owned()),
+            (list(&[&speech, &copy, &other]), format!("{RULES_NOTE}{LIST_CHANGED_TOO}")),
+        ] {
+            let mut row = row(&catalog);
+            restore(&mut row, &[&saved(&json!(receipt))], &catalog);
+            assert_eq!((row.status, row.receipt, row.review_note), (RowStatus::Pending, None, note));
+            assert_eq!(row.prior_decision.as_ref(), Some(&receipt));
+        }
+        // An altered record fills nothing, and neither does a copy that names its origin itself.
+        let mut altered = json!(receipt);
+        altered["contentReason"] = json!("다르다");
+        assert_eq!(saved(&altered).standing(&row(&catalog), &catalog), Standing::Invalid);
+        let mut named = copy.clone();
+        named["originUrl"] = json!(page);
+        let catalog = list(&[&speech, &named]);
+        assert_eq!(saved(&json!(receipt)).standing(&row(&catalog), &catalog), Standing::Invalid);
     }
 
     #[test]

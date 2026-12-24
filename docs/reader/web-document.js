@@ -6,6 +6,29 @@
   // Letters without spaces. On saved pages of 45 Korean publishers the shortest complete article had
   // 357; a page cut by a paywall, a one-line bulletin and a photo caption had 95 to 188.
   const SHORT_BODY = 300;
+  // The timed studies keep the reading that they were measured with.
+  const MEASURED = /[?&](?:field|study)=1(?:&|$)/u.test(root.location?.search ?? '');
+  const UNSEEN = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!|;|$)/iu;
+  const SHIFTED = /(?:^|;)\s*vertical-align\s*:\s*(super|sub)\s*(?:!|;|$)/iu;
+  const STRUCK = 'del, s, strike, [style*="line-through" i]';
+  const BLOCK = 'p, div, section, header, footer, aside, h1, h2, h3, h4, h5, h6, blockquote, li, ul, ol, br, figure, figcaption, pre, dl, dt, dd';
+  // Dates and times as printed: 2026년 3월 5일, 26.03.05, 20260305, 03/05, 3. 5. 14:20, (목), 오후 2시 20분, 3시간 전, March 5, 2026.
+  const MONTH = String.raw`(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]{0,6}[.]?`;
+  const TIME = new RegExp(String.raw`\d{2,4}\s?[-–./년]\s?\d{1,2}\s?[-–./월]\s?\d{1,2}(?![\d:])(?:\s?일)?|\d{8}(?!\d)|T?\d{1,2}:\d\d(?::\d\d(?:[.]\d{1,6})?)?Z?` +
+    String.raw`|\d{1,2}/\d{1,2}|\d{1,2}\s?[-.]\s?\d{1,2}(?=[.\s]*(?:오전|오후|\d{1,2}:))` +
+    String.raw`|(?:\d{1,4}\s?(?:초|분|시간|일|주일?|개월|달|년)|한\s?시간|하루|이틀|사흘)\s?전|(?:방금|조금)(?:\s?전)?|그저께|그제|어제|오늘|지난주` +
+    String.raw`|\d{2,4}\s?년|\d{1,2}\s?(?:월|일|시(?!간)|분|초)|오전|오후|새벽|정오|자정|[월화수목금토일]요일|(?<=\()[월화수목금토일](?=\))|[AP][.]?M|KST|GMT|UTC` +
+    String.raw`|${MONTH}\s\d{1,2}(?:,?\s\d{4})?|\d{1,2}\s${MONTH},?\s\d{4}|입력|등록|승인|송고|게시|발행|수정`, 'giu');
+  // How a box opens that corrects the story. Elsewhere the same letters are part of 재정정책, 행정정보 or 수정구.
+  const NAMED = String.raw`바로\s?잡습니다|정정합니다|정정(?:\s?및\s?반론)?\s?보도문|정정\s?(?:안내|기사|알림)(?:문|드립니다)?(?!\p{L})|(?:바로\s?잡음|고침|정정(?:\s?보도)?)(?![ \t]*[\p{L}\d])`;
+  const CORRECTION = new RegExp(String.raw`^[\s\p{P}\p{S}]*(?:${NAMED}|수정합니다|알려\s?드립니다)`, 'u');
+  const CHANGED = /^[\s\p{P}\p{S}]*수정\s*[:：\]〉>】)]/u;
+  // How a line of any other box opens or ends that tells of a correction. In the middle the words mostly belong to other news: “바로잡겠다”고 말했다.
+  const TOLD = new RegExp(String.raw`^[\s\p{P}\p{S}]*(?:${NAMED}|반론\s?보도(?:문|(?![ \t]*[\p{L}\d])))|(?:바로\s?잡(?:습니다|았습니다|음)|(?<!\p{L}|새로\s)고침` +
+    String.raw`|반론\s?보도문?|(?<=^|[^\p{L}]|기사|오보|보도|오류)정정(?:합니다|했습니다|됐습니다|[함됨]|\s?(?:보도|안내|알림)문?)?)[\s\p{P}\p{S}]*$`, 'u');
+  // How readers are told to ask for one: 정정·반론보도 요청은, 정정보도를 청구할, 알려 주시면, or the words with a phone number or an e-mail address.
+  const ASKED = /(?:(?:정정|반론|추후)(?: ?보도)?[문을를]?(?: ?[·ㆍ,/] ?| ?및 ?| )?){1,4}(?:요청|신청|청구|문의|접수|[:：]? ?(?:0\d{1,2}[-)]\d{3,4}-\d{4}(?!\p{L}| ?→)|[\w.-]{1,40}@))/gu;
+  const READERS = /[주하]시면|[주하]세요|십시오/u;
   const AMBIGUOUS = '웹문서에서 단일 기사 본문을 구별하지 못했습니다. 원문에서 확인할 대목을 붙여넣으세요.';
 
   const normalize = value => value.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase();
@@ -220,6 +243,128 @@
     return area;
   }
 
+  function isCorrection(box) {
+    const texts = document.createTreeWalker(box, 4);
+    let text = '';
+    // A heading 정정 runs into the next paragraph without a break.
+    while (texts.nextNode()) text += texts.currentNode.data + '\n';
+    // 수정: with nothing but dates and times in the whole box is the time of the last change.
+    const changed = CHANGED.exec(text);
+    return changed ? /[^\s\p{P}|+]/u.test(text.slice(changed[0].length).replace(TIME, '')) : CORRECTION.test(text.replace(ASKED, ''));
+  }
+
+  // Where the page tells of a correction: for every such text the elements around it, from the inside out.
+  // A link leads to another story, and the headline of this one may use the same words wherever it is repeated.
+  function correctedPlaces(fragment, waiting, title) {
+    const found = [], spaced = value => value.replace(/["“”'‘’]/gu, '"').replace(/\s+/gu, ' ').trim();
+    const own = [title, ...[...fragment.querySelectorAll('h1')].map(h => h.textContent)].map(spaced);
+    for (const [place, box] of [[null, fragment], ...waiting]) {
+      const texts = document.createTreeWalker(box, 4);
+      while (texts.nextNode()) {
+        const text = texts.currentNode;
+        if (!/바로\s?잡|정정|고침|반론\s?보도/u.test(text.data) || text.parentElement?.closest('a, h1, title')) continue;
+        let said = spaced(text.data);
+        if (own.some(name => name === said || said.length >= 8 && name.includes(said))) continue;
+        for (const name of own) if (name.length >= 8) said = said.replaceAll(name, '');
+        if (!said.replace(ASKED, '').split(/[.!?] |[:：]/u).some(line => !READERS.test(line) && TOLD.test(line))) continue;
+        const around = [];
+        for (let el = text.parentNode; el !== fragment; el = el === box ? place.parentNode : el.parentNode) around.push(el);
+        if (!around.some(el => UNSEEN.test(el.getAttribute('style')))) found.push([text, around]);
+      }
+    }
+    return found;
+  }
+
+  // Put back the speaker of a quotation and the boxes that correct the story. Count the other boxes in the
+  // body and whatever else of the page tells of a correction.
+  function returnBoxes(body, waiting, places) {
+    const corrections = [], left = new Set();
+    for (const [place, box] of waiting) {
+      if (!weight(box)) continue;
+      const inside = body.contains(place), corrects = [box, ...box.querySelectorAll('aside, footer')].some(isCorrection);
+      if (inside && (corrects || box.matches('footer') && place.parentElement.closest('blockquote'))) {
+        place.replaceWith(box);
+        if (corrects) corrections.push(box);
+      } else if (corrects || inside && box.matches('aside')) left.add(box);
+    }
+    for (const [text, around] of places) {
+      if (body.contains(text)) continue;
+      // The box that was taken out, or the largest one that does not hold the body.
+      left.add(around.find(el => !el.parentNode) || around.filter(el => !el.contains(body)).at(-1) || text);
+    }
+    return {asides:left.size, corrections};
+  }
+
+  // Leave out what the page does not show, and keep struck words apart from the figures beside them.
+  function separateMarks(body) {
+    let unseen = 0, struck = 0;
+    for (const el of body.querySelectorAll('[style]')) {
+      if (!UNSEEN.test(el.getAttribute('style')) || !body.contains(el) || !weight(el)) continue;
+      el.remove();
+      unseen++;
+    }
+    for (const el of body.querySelectorAll(STRUCK)) {
+      if (!weight(el) || el.parentElement?.closest(STRUCK)) continue;
+      el.prepend(' ');
+      el.append(' ');
+      struck++;
+    }
+    return {unseen, struck};
+  }
+
+  // One to three digits, alone or as a list, with the signs of a note: 1), (1), *1, 1,2 and 2-3.
+  const NOTE = /^(?!.*\d,\d{3})[\s([*†‡,]*\d{1,3}(?:[\s,·~\-–−()[\]*†‡]+\d{1,3})*[\s)\]*†‡,]*$/u;
+  // A negative power or the charge of an ion, and what takes one: 10, a unit, a formula.
+  const POWER = /^\s*(?:[\-–−]\d{1,3}|\d?[+\-−])\s*$/u;
+  const BASE = /(?:(?<![\d.,])10|[×xX·]\s*10\s+|(?<!\p{L})[cdkm]?m\s+|[\p{Script=Latin}₀-₉])$/u;
+  // Behind a figure, its unit, a Latin word or another note, a short number is a note or a power.
+  const FIGURE = /(?:\d(?:[.,]|\s?[십백천만억조]+)?|(?<!\p{L})[수몇]?[십백천만억조]+|[%％‰\u2100-\u214F\u3300-\u33FF\p{Script=Latin}]|[⁰¹²³⁴-⁹⁾₀-₉₎],?|[⁾₎]\s+)$/u;
+  // Behind another word it is a note only if the word ends there or takes an ending. A raised 171 between 찬성 and 표 is a count.
+  const WORD = /(?:[\p{L}\p{M})\]}”’」』》〉〕】.,!?…]|\S["'])$/u;
+  const ENDING = /^(?:$|[\s\d\uFDD0\uFDD1]|(?![.,]\d|[%％‰])\p{P}|[은는이을를의에도로와과고며으하했한할해된됐되였]|가(?!구|지)|만(?!\s?[가개건대명원])|까지|부터|처럼|보다|께서|라는|입니)/u;
+
+  // Whether raised or lowered text goes on with the figure before it: 2,650 and .31, 12 and ,345. Behind a point or a
+  // comma a raised number is a note, as in 2019.⁴, unless it opens with a zero or a unit, %, a letter or a range follows at once.
+  // The point behind the day in 3. 14. is no decimal point, and 2024, opens no thousands.
+  function continues(before, mark, after, raised) {
+    if (/\d$/u.test(before)) return /^(?:[.]\d|,\d{3}(?!\d))/u.test(mark);
+    if (!/(?<![\d.,])(?:(?<!\d[.]\s*)\d[\d,]*[.]|\d{1,3}(?:,\d{3})*,)$/u.test(before) || before.endsWith(',') && !/^\d{3}(?!\d)/u.test(mark)) return false;
+    if (/^\d+$/u.test(mark)) return !raised || mark.startsWith('0') || /^(?:[.,]\d+)*[\p{L}\p{So}\p{Sc}%％‰~∼〜～→]/u.test(after);
+    return /^\d+(?:[.,]\d+)*[\p{L}\p{So}\p{Sc}%％‰]\S*$/u.test(mark);
+  }
+
+  // A raised or lowered figure as it reads in its line: a note number or a power in small digits, any other
+  // figure in ordinary digits and apart from the figures beside it.
+  function placeFigure(before, mark, after, raised) {
+    if (continues(before, mark, after, raised)) return mark;
+    const plain = mark.replace(/[！-～]/gu, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+    const fraction = /^\s*\/\s*\uFDD1\s*\d/u.test(after), power = raised && BASE.test(before);
+    const noted = FIGURE.test(before) || WORD.test(before) && (ENDING.test(after) || /[)\]*†‡]/u.test(plain));
+    if (NOTE.test(plain) && !fraction && (noted || power) || POWER.test(plain) && power) {
+      const small = raised ? '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁻⁼⁽⁾' : '₀₁₂₃₄₅₆₇₈₉₊₋₋₋₌₍₎';
+      return plain.replace(/[\d+\-–−=()]/gu, c => small['0123456789+-–−=()'.indexOf(c)]);
+    }
+    const beside = /^\s*[+\-–−±▲△▼▽↑↓]?\s?\d/u.test(mark) && (FIGURE.test(before) || WORD.test(before));
+    return (beside ? ' ' : '') + mark + (/[\d)]\s*$/u.test(mark) && /^\d/u.test(after) ? ' ' : '');
+  }
+
+  // U+FDD0 opens raised text, U+FDD1 opens lowered text and U+FDD2 closes both. Unicode gives them no other use.
+  function placeFigures(line) {
+    // Some fractions have a slash of their own.
+    const marked = line.replace(/(\uFDD0\s*\d+\s*\uFDD2\s*)[⁄∕](?=\s*\uFDD1\s*\d)/gu, '$1/');
+    const parts = [];
+    let before = '', end = 0;
+    for (const found of marked.matchAll(/([\uFDD0\uFDD1])([^\uFDD0-\uFDD2]*)\uFDD2/gu)) {
+      const plain = marked.slice(end, found.index);
+      end = found.index + found[0].length;
+      before = (before + plain).slice(-24);
+      const figure = placeFigure(before, found[2], marked.slice(end, end + 24), found[1] === '\uFDD0');
+      before = (before + figure).slice(-24);
+      parts.push(plain, figure);
+    }
+    return parts.join('').concat(marked.slice(end)).replace(/[\uFDD0-\uFDD2]/gu, '');
+  }
+
   function parse(raw) {
     const template = document.createElement('template');
     // Browsers read noscript content here as tags, so the unclosed iframe of a tracking snippet
@@ -238,11 +383,20 @@
     const title = unique(metadata('meta[property="og:title" i]', 'content')) ||
       unique(top.filter(el => el.matches('title')).map(el => el.textContent.trim()));
 
-    const schema = articleSchema(fragment, url);
+    const schema = articleSchema(fragment, url), waiting = [];
     for (const el of fragment.querySelectorAll('#comments, script, style, noscript, template, iframe, object, embed, svg, math, nav, aside, footer, form, button, select, textarea, [hidden], [aria-hidden="true" i]')) {
       // ASP.NET pages put the whole page in one form.
-      if (!el.matches('form') || !el.querySelector(MARK)) el.remove();
+      if (el.matches('form') && el.querySelector(MARK)) continue;
+      // These may belong to the story, but have no part in the search for its body.
+      if (!MEASURED && el.matches('aside, footer') && !el.matches('#comments, [hidden], [aria-hidden="true" i]')) {
+        // One inside another, or inside something that is gone already, needs no place of its own.
+        if (el.parentElement?.closest('aside, footer') || !fragment.contains(el)) continue;
+        const place = document.createComment('');
+        el.replaceWith(place);
+        waiting.push([place, el]);
+      } else el.remove();
     }
+    const places = MEASURED ? [] : correctedPlaces(fragment, waiting, title);
     const marked = markedBody(fragment, title);
     const body = marked || articleBody(fragment, title);
     const printed = printedDays(fragment, body, title);
@@ -254,6 +408,7 @@
       // Removed articles that outweigh the rest may have been parts of this story.
       partial = weight(body) * 2 < whole;
     }
+    const {asides, corrections} = returnBoxes(body, waiting, places);
     const linkBoxes = dropLinkBoxes(body, title);
     function dateField(property, item) {
       const tags = metadata('meta[property="article:' + property + '" i],meta[itemprop~="' + item + '"]', 'content');
@@ -282,10 +437,11 @@
     const unmatched = known.length > 0 && shown.some(days => !days.some(day => known.includes(day)));
     const tables = body.querySelectorAll('table').length;
     for (const table of body.querySelectorAll('table')) table.remove();
+    const {unseen, struck} = MEASURED ? {unseen:0, struck:0} : separateMarks(body);
     const lines = [];
     let pending = '';
     const flush = () => {
-      const line = pending.replace(/\s+/gu, ' ').trim();
+      const line = (MEASURED ? pending : placeFigures(pending)).replace(/\s+/gu, ' ').trim();
       if (line) lines.push(line);
       pending = '';
     };
@@ -293,9 +449,16 @@
       for (const child of element.childNodes) {
         if (child.nodeType === 3) { pending += child.data; continue; }
         if (child.nodeType !== 1) continue;
-        const block = child.matches('p, div, section, header, h1, h2, h3, h4, h5, h6, blockquote, li, ul, ol, br, figure, figcaption, pre, dl, dt, dd');
+        const block = child.matches(BLOCK);
         if (block) flush();
-        read(child);
+        const shift = !MEASURED && !block && (child.matches('sup, sub') ? child.localName : SHIFTED.exec(child.getAttribute('style'))?.[1].toLowerCase());
+        const mark = shift ? child.textContent : '';
+        // Words beside a figure in small print, such as 2024년 기준, are no mark, and neither is more than one line.
+        if (/[\d０-９+\-−]/u.test(mark) && !/\p{L}/u.test(mark) && !child.querySelector(BLOCK)) pending += (shift.startsWith('sup') ? '\uFDD0' : '\uFDD1') + mark + '\uFDD2';
+        else {
+          if (/^\s*[+\-−]?\d/u.test(mark) && !continues(pending.slice(-24), mark, '', shift.startsWith('sup'))) pending += ' ';
+          read(child);
+        }
         if (block) flush();
       }
     }
@@ -304,7 +467,9 @@
     if (!lines.length) throw Error('웹문서에서 검색할 본문 단락을 찾지 못했습니다. 원문을 직접 확인하세요.');
     const text = lines.join('\n');
     return {text, document:null, web:{title, url, published:published.value, modified:modified.value,
-      dateUncertain:published.uncertain || modified.uncertain || unmatched, urlUncertain:addresses.length > 0 && !url, tables, linkBoxes,
+      dateUncertain:published.uncertain || modified.uncertain || unmatched, urlUncertain:addresses.length > 0 && !url, tables, linkBoxes, asides,
+      // A box of links or a hidden one has been taken out again.
+      corrections:corrections.filter(box => body.contains(box)).length, unseen, struck,
       short:partial || text.replace(/\s+/gu, '').length < SHORT_BODY}};
   }
 

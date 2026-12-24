@@ -24,6 +24,9 @@ class Assets(HTMLParser):
         a = dict(attrs)
         if tag == 'script' and a.get('src'):
             self.names.add(a['src'])
+            # The licences ask for their texts beside the code of others in this script.
+            if a['src'] == 'journal-core.js':
+                self.names.add('third-party-licenses.txt')
         if tag == 'link' and a.get('rel') == 'stylesheet':
             self.names.add(a['href'])
 

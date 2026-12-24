@@ -3,6 +3,7 @@
 
 use super::parse::Amount;
 use super::source::{Place, Source, counts, same_name};
+use super::statistics::Statistic;
 use journal_source::re;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
@@ -95,7 +96,7 @@ pub(super) fn terms<'s>(sources: &'s [Rc<Source>], vocabulary: &Vocabulary) -> V
                 own,
                 printed: 0,
                 // A year is no amount, and neither is a day or an age group.
-                base: counts(found) && !excerpt.again,
+                base: counts(found) && !excerpt.again && place.statistic == Statistic::No,
                 dated: found.date().is_some(),
                 total,
                 start: found.range.start,

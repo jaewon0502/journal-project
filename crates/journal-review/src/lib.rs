@@ -6,7 +6,7 @@
 //! are ports of the files with those names in `tools/rust_parity/reference`. The
 //! other public modules are a port of `factcheck-engine.js` there. All must give the
 //! same answers and the same checksums. `tools/rust_parity/check-review.sh` compares them.
-//! `numbers` and `reading` are new and have no original.
+//! `numbers`, `reading` and `study` are new and have no original.
 
 pub mod address;
 pub mod article_rubric;
@@ -28,6 +28,7 @@ mod segments;
 pub mod source;
 mod spans;
 mod speech;
+pub mod study;
 mod suggest;
 mod terms;
 mod triage;

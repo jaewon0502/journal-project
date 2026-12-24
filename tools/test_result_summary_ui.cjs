@@ -28,7 +28,7 @@ const cases = [
   ['새 산책로는 아름답다.', {status:'opinion'}, '의견'],
   ['산책로 만족도는 전국에서 가장 높다.', {status:'held', reason:'다른 도시의 조사가 필요하다.'}, '남은 문장'],
   ['공사는 5월에 시작했고, 관리 인력은 여섯 명이다.', {status:'partial', sourceIds:['accounts'], factSpan:'공사는 5월에 시작했고'}, '남은 문장'],
-  ['관리 인력은 6명이다.', {status:'contradicted', sourceIds:['accounts']}, '남은 문장'],
+  ['관리 인력은 6명이다.', {status:'contradicted', sourceIds:['accounts']}, '원자료와 충돌'],
   ['다음 구간은 내년에 문을 연다.', null, '남은 문장'],
   ['사진=가람시청 제공', {status:'no-claim'}, '확인할 주장 없음'],
   ['대변인은 “벤치는 30개”라고 말했다.', {status:'attribution', contentStatus:'supported', ...verified}, '발언과 내용 확인'],
@@ -63,17 +63,19 @@ test('결과 화면과 TXT는 같은 요약으로 시작하고, 정해진 순서
   const expected = [
     '첫 줄 · 가람시, 강변 산책로 열어', '기사 날짜 · 2026-05-03',
     '문장 14개',
-    '사실 확인 1 · 발언과 내용 확인 1 · 발언만 확인 1 · 발언 내용 충돌 1 · 일부만 확인(사실과 평가 분리) 1 · 정정 1 · 의견 1 · 확인할 주장 없음 1 · 남은 문장 6',
+    '사실 확인 1 · 발언과 내용 확인 1 · 발언만 확인 1 · 발언 내용 충돌 1 · 일부만 확인(사실과 평가 분리) 1 · 정정 1 · 원자료와 충돌 1 · 의견 1 · 확인할 주장 없음 1 · 남은 문장 5',
     '발언과 내용 확인 (13번) · 그렇게 말했다는 것과 말한 내용을 서로 다른 자료로 확인했습니다.',
     '발언만 확인 (4번) · 그렇게 말했다는 것만 확인했습니다. 말한 내용은 의견이나 전망입니다.',
     '발언 내용 충돌 (14번) · 말은 그대로 옮겼지만 말한 내용이 원자료와 어긋납니다.',
     '일부만 확인 (6번) · 사실을 적은 부분만 확인했습니다. 나머지는 의견이나 평가입니다.',
     '정정 1개', '바꿀 문구까지 원자료와 대조한 문장입니다. 기사에 반영했다는 뜻은 아니어서 아래 ‘추가 확인’ 개수에도 들어 있습니다.',
     '2번', '원문 · 개장식 참여자는 50명이었다.', '수정 문구 · 개장식 참여자는 51명이었다.', '근거 · 개장식 명부 · 확정본 · 1쪽',
-    '남은 문장 6개', '아직 확인이 끝나지 않았습니다.',
+    '원자료와 충돌 1개', '원자료와 어긋난다고 판단했고, 바꿀 문구는 적지 않은 문장입니다. 판단은 끝났지만 기사를 고쳐야 하므로 아래 ‘추가 확인’ 개수에도 들어 있습니다.',
+    '10번', '원문 · ' + cases[9][0], '판단 이유 · 자료와 대조했다.', '근거 · 결산표 · 확정본 · 1쪽',
+    '남은 문장 5개', '아직 확인이 끝나지 않았습니다.',
     '5번 · 발언 귀속 확인 · 내용 미확인', cases[4][0], '8번 · 판단 보류', cases[7][0],
     '9번 · 일부 확인 · 나머지 보류', cases[8][0], '남은 구절 · , 관리 인력은 여섯 명이다.',
-    '10번 · 원자료와 충돌 · 정정 문구 없음', cases[9][0], '미검토 · 1, 11번',
+    '미검토 · 1, 11번',
     '빠진 관점', '이 기사로 누가 영향을 받나요? 강변에 사는 주민', '그중 누구의 입장이 기사에 없나요? 답하지 않음',
     '그 입장을 확인할 자료는 무엇인가요? 주민 설명회 기록',
     '다시 볼 판단 1개 · 3번', '위 개수에 이미 들어 있는 문장입니다. 판단한 뒤에 자료가 추가되거나 바뀌었는데 아직 다시 보지 않았습니다.',
@@ -141,6 +143,48 @@ test('공유본의 요약에는 첫 줄과 기사 문장 대신 위치를 적는
   assert.match(text, new RegExp('\\n2\\. 원자료와 충돌\\n' + place + '\\n'));
   assert.ok(summary.includes('남은 구절 · 구간 안 13번째~28번째 글자'));
   assert.deepEqual(counts(summary), counts(shown(p)));
+});
+
+test('원자료와 충돌한 문장과 2단계 이상으로 평가한 기준을 요약에 적고, 완료율과 같은 뜻으로 센다', async t => {
+  const p = open(t), text = '개장식 참여자는 60명이었다.\n조성 예산은 3억 원이다.', reason = '참여자를 부풀린 제목이다.';
+  await load(p, work(text, sources));
+  p.judge({status:'contradicted', sources:['roll'], reason:'명부에는 51명이다.'});
+  p.judge({status:'fact', sources:['accounts']});
+  assert.deepEqual(counts(shown(p)), {'사실 확인':1, '발언만 확인':0, '일부만 확인':0, 정정:0, '원자료와 충돌':1, 의견:0, '확인할 주장 없음':0, '남은 문장':0});
+  assert.match(await p.file('export-report'), /판정 완료율 100% \(2\/2\)/);
+  assert.ok(!shown(p).some(line => /^남은 문장 \d+개|끝나지 않았습니다|단계/u.test(line)));
+  const {rows} = engine.prepare(text, sources);
+  const rate = (id, level) => {
+    const form = p.el('article-rubric').querySelector('[data-section="dim-' + id + '"] form');
+    const field = name => [...form.querySelectorAll('label')].find(label => label.textContent.startsWith(name)).querySelector('select, textarea, input');
+    for (const [name, value] of [['판정 단계', level], ['대조할 기사 구간', rows[0].id], ['평가에 사용한 기사 구절', '참여자는 60명'],
+      ['원자료와 확인 위치', 'roll'], ['대조한 원자료 구절', '참여자 51명'], ['판단 이유', reason], ['이 차이가 독자의', '행사 규모를 크게 받아들인다.']]) {
+      field(name).value = value;
+      field(name).dispatchEvent(new p.w.Event('input', {bubbles:true}));
+      field(name).dispatchEvent(new p.w.Event('change', {bubbles:true}));
+    }
+    form.requestSubmit();
+    assert.match(p.text('article-rubric'), new RegExp(level + '단계 · '));
+  };
+  const severe = () => shown(p).filter(line => /단계/u.test(line)), ending = ' · 기사 구절 1번 · 판단 이유 · ' + reason;
+  rate('omission', '1');
+  assert.deepEqual(severe(), []);
+  [...p.el('article-rubric').querySelectorAll('[data-section="dim-omission"] button')].find(button => button.textContent === '이 판단 수정').click();
+  rate('omission', '3');
+  const line = '근거 선택과 맥락 누락 · 3단계 · 핵심 결론 왜곡' + ending;
+  assert.deepEqual(severe(), ['기사 평가에서 2단계 이상 1개', line]);
+  rate('wording', '2');
+  assert.deepEqual(severe(), ['기사 평가에서 2단계 이상 2개', '표현과 발언 귀속 · 2단계 · 중요한 왜곡' + ending, line]);
+  for (const button of ['export-report', 'export-share-report']) {
+    const summary = await summaryOf(p, button);
+    assert.ok(summary.includes(line) && summary.includes('원자료와 충돌 1개') && summary.includes('판단 이유 · 명부에는 51명이다.'), button);
+    assert.deepEqual(counts(summary), counts(shown(p)));
+  }
+  assert.ok(!(await summaryOf(p, 'export-share-report')).join('\n').includes('60명'));
+  // A rating that no longer fits the verdicts is not in the result, so not in the summary either.
+  p.row(2);
+  p.set('reason', '결산표를 다시 보는 중이다.');
+  assert.ok(!shown(p).some(text => /단계/u.test(text)));
 });
 
 test('아무 문장도 판단하지 않았으면 확인한 문장이 없다고 적고 완료라고 하지 않는다', async t => {
@@ -338,6 +382,7 @@ test('인쇄하면 요약이 먼저 나온다', t => {
 test('시간을 재는 측정 화면에는 요약도 날짜 칸도 없고, 결과는 전과 같다', async t => {
   const frame = study(t, article, sources), field = open(t, '?field=1');
   assert.ok(field.el('article-date').closest('[hidden]'));
+  assert.deepEqual([open(t), frame, field].map(p => p.el('licenses').hidden), [false, true, true]);
   await load(field, work(article, sources));
   for (const p of [frame, field]) {
     assert.ok(p.el('article-date').closest('[hidden]'));

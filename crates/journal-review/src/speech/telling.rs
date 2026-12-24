@@ -19,7 +19,7 @@ const SAYING: &str = "(?:말|말씀|전|답|대답|답변|주장|강조|설명|�
 pub(super) const SAID: &str =
     "(?:말|말씀|설명|주장|발언|해명|답변|전언|진술|증언|언급|얘기|이야기|입장|코멘트)";
 /// How words are attached to the statement before them: “…”이라고, 늘었다|며.
-const ATTACHED: &str = "(?:이?라고도?|고도?|하고|이?라며|며|이?라면서|면서)";
+pub(super) const ATTACHED: &str = "(?:이?라고도?|고도?|하고|이?라며|며|이?라면서|면서)";
 const DONE: &str =
     r"(?:했다|했습니다|하였다|한다|합니다|하고\s있다|한\s?(?:바|적)(?:이|가|도)?\s?있다|해\s?왔다)";
 /// The verbs that end a report and affirm it: 말했다, 강조한 바 있다, 밝혔다.
@@ -150,7 +150,7 @@ fn subjects(words: &str) -> usize {
 }
 
 /// Whether the words only name the speaker, the time, and the place or occasion of the speech.
-fn names_the_speech(words: &str) -> bool {
+pub(super) fn names_the_speech(words: &str) -> bool {
     // (가온=새봄뉴스), 의원(45). A note in brackets can hold an event, so it has no space or past tense.
     let note = re!(format!(r"\((?:(?![{}])[^()\s])*\)", *PAST));
     let occasion = re!(
@@ -197,7 +197,7 @@ fn is_verb(word: &str) -> bool {
 }
 
 /// Whether the words after a statement only report it: 고 대변인은 24일 말했다, 라는 입장을 밝혔다.
-fn reports(words: &str) -> bool {
+pub(super) fn reports(words: &str) -> bool {
     let told = re!(format!(r"^{ATTACHED}?\s*(?:(.*?)\s+)?{}$", *VERB));
     let noun = re!(format!(
         r"^(?:이?라)?는\s+(?:(?:게|것이|것은|내용의)\s+)?(?:(.*?)\s+)?(?:취지로\s+{}|(?:{SAID}|뜻|의견|견해)(?:(?:이|입니|이었)?다|[을를]\s+(?:\S+에\s+)?(?:밝혔|전했|했|냈|내놨|내놓았|나타냈|남겼|되풀이했)(?:다|습니다)))$",
