@@ -159,12 +159,16 @@ fn scale(name: Option<&str>) -> f64 {
 /// years, amounts and words about change.
 fn subject(text: &str) -> String {
     let neutral = re!(
-        "^(?:올해|금년|작년|지난해|내년|해당|전년도?|연간|연도|대비|비교|증감|증가|감소|상승|하락|반토막|절반|연속|수준|규모|가량|최대|최소|전체|총계|합계|폭|폭이|수|분|년|명|명대|천|만|억|조|원|건|가구|톤|대|등)$"
+        "^(?:올해|금년|작년|지난해|내년|해당|전년도?|연간|연도|대비|비교|증감|증가|감소|상승|하락|반토막|절반|연속|수준|규모|가량|최대|최소|전체|총계|합계|폭|폭이|수|분|년|명|명대|천|만|백만|천만|억|조|원|건|가구|톤|대|등)$"
     );
     let predicate = re!(
         "^(?:그쳤|그친|났다|났습|됐다|됐습|떨어|줄었|줄어|줄던|늘었|늘어|낮아|둔화|가속|커졌|높아|기록했|나타났|부지|감소했|증가했|감소하|증가하)"
     );
     let particle = re!("(?:으로는|으로|에서|보다|은|는|을|를|이|가|에|로)$");
+    // Nouns whose last letter looks like a particle.
+    let noun = re!(
+        "^(?:도로|고속도로|철로|경로|진로|주가|유가|여가)$|(?:어린이|놀이|평가|물가|국가|농가|작가|단가|휴가|허가|증가|추가|참가)$"
+    );
     let space = |_: &Caps| " ".to_owned();
     let first = |found: &Caps| group(found, 1).to_owned();
 
@@ -184,7 +188,10 @@ fn subject(text: &str) -> String {
     let words = re!("[가-힣A-Za-z]+").match_all(&text);
     let names = words
         .iter()
-        .map(|word| particle.replace_first(word.all(), |_| String::new()))
+        .map(|word| match word.all() {
+            whole if noun.test(whole) => whole.to_owned(),
+            word => particle.replace_first(word, |_| String::new()),
+        })
         .filter(|word| js::length(word) > 1 && !neutral.test(word) && !predicate.test(word));
     js::unique(names).concat()
 }
@@ -840,7 +847,8 @@ fn find_counts<'t>(document: &'t str, query: &str, article_context: &str, combin
     }
     // A numeric age restriction cannot be discarded by the Korean word tokenizer.
     // Leave scoped subgroup searches to the ordinary finder until parsed exactly.
-    if re!(r"\d+\s*(?:세|대)(?=\s|[가-힣]|$)").test(combined) {
+    // 215대 counts vehicles, and 20대 may be an age group.
+    if re!(r"(?:\d\s*세|(?<![\d,.])[1-9]0\s*대)(?=\s|[가-힣]|$)").test(combined) {
         return Outcome::Ordinary;
     }
     let metric = subject(combined);
@@ -1088,5 +1096,25 @@ mod tests {
         assert_eq!((rate.requested_unit, &rate.change), (RateUnit::Percent, &None));
         assert_eq!(search.hits[0].context.iter().map(|row| row.paragraph).collect::<Vec<_>>(), [1, 4]);
         assert_eq!(annual_rate(&levels, POINTS), None);
+    }
+
+    #[test]
+    fn a_subject_keeps_nouns_that_end_like_a_particle() {
+        for (text, name) in [
+            ("어린이 급식 인원은 3백만 명", "어린이급식인원"),
+            ("도로 사고가 2천만 건", "도로사고"),
+            ("생활물가 평가가", "생활물가평가"),
+            ("이용자가 정도로 늘었다", "이용자정도"),
+        ] {
+            assert_eq!(subject(text), name, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_count_of_vehicles_is_no_age_group() {
+        let table = "2023년 연간 통계\n        ’21년   ’22년   ’23년\n시내버스(대, 전년대비증감)    840     380     215";
+        let article = |count| format!("2023년 시내버스 증가 {count}대");
+        assert_eq!(paragraphs(&find(table, HALVED, &article("215"))), [3]);
+        assert_eq!(find(table, HALVED, "2023년 20대 시내버스 증가").state, State::Ordinary);
     }
 }

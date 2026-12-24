@@ -12,7 +12,7 @@ use journal_source::re;
 pub use retold::{Retelling, retelling};
 pub(crate) use scope::SpeechScope;
 use std::collections::HashSet;
-pub(crate) use telling::Telling;
+pub(crate) use telling::{Telling, asks_for_a_thing, closes_a_judgment};
 
 /// `고 말했다.` or another ending that only reports the words before it.
 pub(crate) fn only_reports(ending: &str) -> bool {

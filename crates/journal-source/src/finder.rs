@@ -32,7 +32,7 @@ use opening::wrapped_rate_opening;
 use question::Question;
 use table::{Line, Table, contents_entry, mark_tables, read_lines, unit_heading};
 use target::{Target, TargetRow, locate};
-use words::{STATISTICAL_LABELS, Term};
+use words::{STATISTICAL_LABELS, Term, joined_labels};
 
 /// A clause that states the budget stage a query asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,8 +113,8 @@ pub fn find<'t>(document: &'t str, raw_query: &str, options: Options) -> Vec<Hit
 fn match_words(rows: &mut [Line], tables: &[Table], wanted: &[Term]) -> Vec<f64> {
     let mut frequencies = vec![0_u32; wanted.len()];
     for row in &mut *rows {
-        let mut forms: HashSet<String> =
-            terms(row.row.text).into_iter().flat_map(|term| term.forms).collect();
+        let text = format!("{} {}", row.row.text, joined_labels(row.row.text));
+        let mut forms: HashSet<String> = terms(&text).into_iter().flat_map(|term| term.forms).collect();
         // The same numeric value can be written with its scale in a sentence and
         // without a suffix in a table that declares one monetary unit for all cells.
         if let Some(scale) = row.table.and_then(|table| tables[table].money_scale.as_ref()) {

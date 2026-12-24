@@ -8,15 +8,17 @@ use super::RefusalKind::{Input, MissingSource, RepeatedSpeech, WordRule};
 use super::settled::{require_settled, tells_an_act};
 use super::{
     DecisionInput, EXPECTATION, Refusal, SWAPPED, is_denied, is_estimate, is_expectation, is_question,
-    known_ids, refuse_denial, refuse_estimate, require_assertion, require_independent,
-    swaps_fact_and_judgment, unify_quotation_marks,
+    known_ids, refuse_denial, refuse_estimate, require_assertion, require_independent, unify_quotation_marks,
 };
 use crate::loose::Field;
 use crate::reading::{Clause, Kind, Place, read};
 use crate::source::{Catalog, Source};
-use crate::speech::{REPEATED_SPEECH_NOTE, Retelling, SpeechScope, Telling, repeats_speech, retelling};
+use crate::speech::{
+    REPEATED_SPEECH_NOTE, Retelling, SpeechScope, Telling, asks_for_a_thing, closes_a_judgment,
+    repeats_speech, retelling,
+};
 use crate::verdict::{ContentStatus, ReportedFact};
-use crate::wording::{allegation, forecast};
+use crate::wording::{allegation, forecast, has_assessment};
 use journal_source::js::trim;
 use journal_source::re;
 use std::ops::Range;
@@ -148,8 +150,6 @@ fn holds(text: &str, span: &Range<usize>, clause: &Range<usize>) -> Result<bool,
 
 /// Refuse spans that do not divide reported words into a fact and a judgment. Only the speaker,
 /// the time or place of the speech and the reporting verb may stay outside both.
-///
-/// `triage` can ask this with the clauses of `reading::read` before it offers the verdict.
 pub(crate) fn require_reported_spans(
     text: &str,
     fact: &Range<usize>,
@@ -158,9 +158,14 @@ pub(crate) fn require_reported_spans(
     let outside =
         |words: &str| WordRule.refuse(format!("사실·평가 구절에 포함되지 않은 말이 있습니다: ‘{words}’"));
     let telling = Telling::read(text);
-    require_affirmed(text, &telling)?;
+    // “예산을 확보했다”며 “꼭 착공하겠다”고 약속했다: the verb promises the judgment, not the fact.
+    let ending = &text[telling.ending.clone()];
+    let about_the_judgment = opinion.start >= fact.end && closes_a_judgment(ending);
+    if !about_the_judgment {
+        require_affirmed(text, &telling)?;
+    }
     let clauses = read(text).clauses;
-    for own in &telling.beside {
+    for own in telling.beside.iter().filter(|own| !(about_the_judgment && **own == telling.ending)) {
         // An act of the article itself belongs to the fact. A demand can be the judgment.
         let is_judgment = |clause: &Clause| clause.kind == Kind::Nonfactual && clause.place != Place::Frame;
         let mut inside = clauses.iter().filter(|c| c.range.start < own.end && own.start < c.range.end);
@@ -185,8 +190,8 @@ pub(crate) fn require_reported_spans(
             (start < end).then(|| &text[start..end])
         };
         let stated = telling.said.iter().find_map(part).unwrap_or(words);
-        let is_judgment =
-            clause.kind == Kind::Nonfactual && !allegation().test(words) && !tells_an_act(stated);
+        let tells_more = tells_an_act(stated) && !(in_opinion && asks_for_a_thing(stated));
+        let is_judgment = clause.kind == Kind::Nonfactual && !allegation().test(words) && !tells_more;
         if (in_fact && clause.kind == Kind::Nonfactual) || (in_opinion && !is_judgment) {
             return WordRule.refuse(format!("{SWAPPED} 다시 볼 구절: ‘{words}’"));
         }
@@ -213,10 +218,36 @@ pub(crate) fn require_reported_spans(
         return refuse_denial();
     }
     require_settled(&facts)?;
-    if swaps_fact_and_judgment(&text[fact.clone()], &text[opinion.clone()]) {
+    // The clauses were sorted above, so a figure in an expectation (50만 명을 넘길 것) is no swap.
+    if has_assessment(&text[fact.clone()]) && !has_assessment(&text[opinion.clone()]) {
         return WordRule.refuse(SWAPPED);
     }
     Ok(())
+}
+
+/// Whether the passage can be cut once between its clauses into a fact and a judgment that
+/// `require_reported_spans` accepts. `triage` offers `mixed` only then.
+pub(crate) fn divides_reported_words(text: &str) -> bool {
+    let reading = read(text);
+    if !(reading.has(Kind::Factual) && reading.has(Kind::Nonfactual)) {
+        return false;
+    }
+    let clauses = reading.clauses;
+    let stated = |part: &[Clause]| {
+        let mut ranges = part.iter().filter(|c| c.place != Place::Frame).map(|c| c.range.clone());
+        let first = ranges.next()?;
+        let end = ranges.next_back().map_or(first.end, |last| last.end);
+        Some(first.start..end)
+    };
+    let whole = |part: &[Clause]| Some(part.first()?.range.start..part.last()?.range.end);
+    (1..clauses.len()).any(|cut| {
+        let (before, after) = clauses.split_at(cut);
+        [(stated(before), stated(after)), (whole(before), whole(after))].into_iter().any(|parts| {
+            let (Some(before), Some(after)) = parts else { return false };
+            require_reported_spans(text, &before, &after).is_ok()
+                || require_reported_spans(text, &after, &before).is_ok()
+        })
+    })
 }
 
 #[cfg(test)]
@@ -496,6 +527,55 @@ mod tests {
             ),
         ] {
             assert_eq!(kind(mixed(text, fact, opinion)), Some(WordRule), "{text}");
+        }
+    }
+
+    /// The most common forms of a fact beside a judgment in one speech.
+    #[test]
+    fn a_figure_a_promise_or_a_request_can_stand_in_the_judgment() {
+        for (text, fact, opinion) in [
+            (
+                "시장은 “지난해 관광객이 40만 명이었다”며 “올해는 50만 명을 넘길 것”이라고 말했다.",
+                "지난해 관광객이 40만 명이었다",
+                "올해는 50만 명을 넘길 것",
+            ),
+            (
+                "원장은 “결석률이 12%까지 올랐다”며 “돌봄 공백이 커질 가능성이 높다”고 분석했다.",
+                "결석률이 12%까지 올랐다",
+                "돌봄 공백이 커질 가능성이 높다",
+            ),
+            (
+                "군수는 “부지 3곳을 샀다”며 “내년에 꼭 착공하겠다”고 거듭 약속했다.",
+                "부지 3곳을 샀다",
+                "내년에 꼭 착공하겠다",
+            ),
+            (
+                "의원은 “수업료가 4.2% 올랐는데 도는 무엇을 하고 있느냐”고 따져 물었다.",
+                "수업료가 4.2% 올랐는데",
+                "도는 무엇을 하고 있느냐",
+            ),
+            (
+                "조합장은 “쌀값이 9% 떨어졌다”며 정부에 대책 마련을 촉구했다.",
+                "쌀값이 9% 떨어졌다",
+                "며 정부에 대책 마련을 촉구했다.",
+            ),
+        ] {
+            assert!(mixed(text, fact, opinion).is_ok(), "{text} {:?}", mixed(text, fact, opinion));
+            assert!(divides_reported_words(text), "{text}");
+        }
+        for text in [
+            // The verb takes back, asks or promises the fact.
+            "시장은 “올해는 50만 명을 넘길 것”이라며 “지난해 관광객이 40만 명이었느냐”고 물었다.",
+            "시장은 “무책임한 말”이라며 “신청자가 420명이었다”는 보도를 부인했다.",
+            "군수는 “무책임하다”며 “부지 3곳을 샀다”고 약속했다.",
+            // Another act stands beside the request.
+            "조합장은 “쌀값이 9% 떨어졌다”며 창고 문을 닫고 대책 마련을 촉구했다.",
+            "조합장은 “쌀값이 9% 떨어졌다”며 군청에 쌀을 뿌린 뒤 대책 마련을 촉구했다.",
+            // No certain fact, and no judgment.
+            "변호인은 “짜맞춘 수사”라며 “무죄를 확신한다”고 말했다.",
+            "시장은 “관광객이 40만 명이었다”며 “호텔 3곳이 문을 열었다”고 말했다.",
+        ] {
+            assert!(!divides_reported_words(text), "{text}");
         }
     }
 }

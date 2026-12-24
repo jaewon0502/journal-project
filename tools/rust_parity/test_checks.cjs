@@ -52,6 +52,17 @@ test('every place of every call is listed, and each needs an item', () => {
   assert.ok(!compare([pair], [allowed, {item: 4, module: 'finder', path: 'result.**.note', reason: '안내'}]).passes);
 });
 
+test('an entry with a condition counts only where the other place differs in the same call', () => {
+  const answer = (text, status) => ({result: {rows: [{text, status}]}});
+  const cut = [{...row, ...answer('가. 나.', 'fact')}, answer('가.', 'pending')], lost = [{...row, ...answer('가.', 'fact')}, answer('가.', 'pending')];
+  const entry = (place, more) => ({item: 2, module: 'factcheck-engine', path: `result.rows.*.${place}`, reason: '문장 나누기', ...more});
+  const entries = [entry('text'), entry('status', {needs: 'result.rows.*.text'})];
+  assert.ok(compare([cut], entries).passes);
+  assert.ok(!compare([lost], entries).passes);
+  assert.ok(!compare([cut, lost], entries).passes);
+  for (const needs of ['', 'result', 'result.*', '**']) assert.match(compare([cut], [entry('status', {needs})]).stderr, /wrong needs/);
+});
+
 test('the list of places shows all that differs in a long value', () => {
   const long = (...ends) => ends.map(end => '가'.repeat(400) + end).join('') + '나'.repeat(400);
   const {passes, places: [[, , , , js, rust]], stdout} = compare([[{...row, result: long('A', 'C')}, {result: long('B', 'D')}]]);

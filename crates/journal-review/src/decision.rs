@@ -8,6 +8,7 @@ use crate::address::origin_address;
 use crate::error::Error;
 use crate::json::compare;
 use crate::loose::{self, Field};
+use crate::reading::only_opinion;
 use crate::source::{Catalog, Source, nonblank, related_documents};
 use crate::spans::{checked_clause, outside, strict_span, unchecked_parts};
 use crate::speech::{SpeechScope, excerpt_identity, only_reports, single_assertion};
@@ -23,10 +24,11 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use RefusalKind::{Independence, Input, MissingSource, WordRule};
-use byline::is_byline_or_credit;
+pub(crate) use byline::is_byline_or_credit;
+use reported::require_reported_spans;
+pub(crate) use reported::{divides_reported_words, require_other_evidence, require_reported_fact};
 pub use reported::{needs_record_check, retold_speech_caution};
 use reported::{reported_fact, require_fitting_tick};
-pub(crate) use reported::{require_other_evidence, require_reported_fact, require_reported_spans};
 
 const EXPECTATION: &str =
     "전망은 발언 당시의 예상으로 기록하세요. 실제 결과를 판단할 자료가 부족하면 내용 미확인으로 남겨 주세요.";
@@ -262,7 +264,7 @@ fn check_content(
     }
     let reason = decision.content_reason.text().to_owned();
     if status == ContentStatus::Opinion {
-        if !SpeechScope::read(original).all_nonfactual {
+        if !only_opinion(original) {
             return WordRule
                 .refuse("발언에 남은 사실·의혹을 별도 근거로 확인하거나 내용 미확인으로 남겨 주세요.");
         }

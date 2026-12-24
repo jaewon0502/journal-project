@@ -133,7 +133,12 @@ fn attribution(query: &str) -> Option<Attribution<'_>> {
     };
     let phrase = js::trim((2..6).find_map(|i| parts.get(i))?);
     let content = re!(r"[^\p{L}\p{N}%]+").replace_all(phrase, |_| String::new());
-    (js::length(&content) >= 4).then_some(Attribution { speaker: person(&who)?, phrase, framing })
+    // Blanks such as 〇〇〇〇 leave nothing to search for.
+    (js::length(&content) >= 4 && !compact(phrase).is_empty()).then_some(Attribution {
+        speaker: person(&who)?,
+        phrase,
+        framing,
+    })
 }
 
 /// The topic in `<topic>에 대해`, unless it could name another speaker.
@@ -812,5 +817,11 @@ mod tests {
         };
         assert_eq!(english_speaker_contexts(&after(5), &numbered(8)).len(), 1);
         assert!(english_speaker_contexts(&after(6), &numbered(9)).is_empty());
+    }
+
+    #[test]
+    fn a_quotation_of_blanks_matches_nothing() {
+        let source = [ANSWER, NEXT].join("\n");
+        assert_eq!(lookup(&source, "김도현 장관은 “〇〇〇〇”라고 말했다."), None);
     }
 }

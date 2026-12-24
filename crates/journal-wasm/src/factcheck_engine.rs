@@ -86,7 +86,8 @@ mod tests {
     fn the_number_check_has_two_names() {
         let args = [json!("참여자는 50명이다."), json!(["참여자 40명"])];
         let answer = |name| answer("factcheck-engine", name, &args);
-        assert_eq!(answer("numberCheck"), json!({"result": {"unsupported": [], "calculated": []}}));
-        assert_eq!(answer("unsupportedNumbers"), json!({"result": []}));
+        let found = json!([{"start": 5, "end": 8, "text": "50명", "reason": "missing"}]);
+        assert_eq!(answer("numberCheck"), json!({"result": {"unsupported": found, "calculated": []}}));
+        assert_eq!(answer("unsupportedNumbers"), json!({"result": found}));
     }
 }

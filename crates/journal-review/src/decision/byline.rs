@@ -1,15 +1,15 @@
 //! Knows the lines that make no claim.
 
 use crate::triage::reports_speech;
-use crate::wording::{allegation, event_fact, quantitative};
+use crate::wording::{accuses, allegation, event_fact, quantitative};
 use journal_source::js::trim;
 use journal_source::re;
 
 /// Whether the text is only a byline, a credit or a contact line.
 ///
-/// A positive match. A caption, a label or a headline can state something without a verb (국장
-/// 해임, 사진=끊긴 도로), so it does not count. `triage` offers the verdict by a rule of the same
-/// kind; the two should become one function.
+/// A positive match. A caption, a label, a headline or a name with a title can state something
+/// without a verb (국장 해임, 사진=끊긴 도로, 해임 감독), so it does not count. A credit counts only
+/// with a writer or a source, and a source only by its ending. `triage` and `decide` both ask here.
 pub(crate) fn is_byline_or_credit(text: &str) -> bool {
     // 구속 기자 and 한심한 기자 are no names.
     const NAME: &str = r"(?:[김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구민류나진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용][가-힣]{2}|(?:남궁|황보|제갈|선우|독고)[가-힣]{1,2})(?<![한된던는긴친킨의를적])";
@@ -27,6 +27,7 @@ pub(crate) fn is_byline_or_credit(text: &str) -> bool {
     let claims = [quantitative(), event_fact(), allegation()].iter().any(|sign| sign.test(text));
     let url = re!(r"^https?://\S+$").test(&bare);
     !claims
+        && !accuses(text)
         && !reports_speech(text)
         && (url || (!parts.is_empty() && parts.iter().all(|part| line.test(part))))
 }

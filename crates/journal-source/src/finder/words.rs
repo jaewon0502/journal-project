@@ -68,9 +68,24 @@ pub(crate) fn terms(text: &str) -> Vec<Term> {
     out
 }
 
+/// The words that a table spreads over a column: 호    주, 행 정 복 지 위 원 장.
+/// They are for the index only. The printed line stays as it is.
+pub(super) fn joined_labels(line: &str) -> String {
+    let spread = re!(r"(?<![\p{L}\p{N}])[가-힣](?: +[가-힣])+(?![\p{L}\p{N}])").match_all(line);
+    spread.iter().map(|label| label.all().replace(' ', "")).collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letters_spread_over_a_column_are_one_word() {
+        assert_eq!(joined_labels("호    주       31,604    31,264"), "호주");
+        assert_eq!(joined_labels("합 계\t남 성"), "합계 남성");
+        assert_eq!(joined_labels("이 표 는 호주 수출 1 년 치 를 담는다"), "이표는 년치를");
+        assert_eq!(joined_labels("제3 차 산업"), "");
+    }
 
     fn forms(text: &str) -> Vec<Vec<String>> {
         terms(text).into_iter().map(|term| term.forms).collect()

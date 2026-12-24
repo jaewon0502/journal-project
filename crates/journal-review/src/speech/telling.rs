@@ -230,6 +230,31 @@ fn links(words: &str) -> bool {
     trim(&words).is_empty() || saying.split(&words).into_iter().all(names_the_speech)
 }
 
+/// Whether the words after the last statement only say how the speaker judged, promised or asked it:
+/// 고 진단했다, 고 거듭 약속했다, 고 따져 물었다. Such a verb speaks of the statement before it and
+/// not of a fact in an earlier one.
+pub(crate) fn closes_a_judgment(ending: &str) -> bool {
+    re!(format!(
+        r"^{ATTACHED}?\s*(?:(?:거듭|재차|다시|또|함께|이날|직접)\s+)*(?:(?:진단|분석|전망|예상|예측|기대|관측|약속|다짐|질문|반문|질의){DONE}|(?:내다[봤보았]+|(?:되|따져\s?)?물었|따졌)(?:다|습니다))$"
+    ))
+    .test(trim_marks(ending))
+}
+
+/// Whether the article's own words only tell that the speaker asked for something: 며 정부에 대책
+/// 마련을 촉구했다. Another act beside it (며 문을 닫고 도움을 요청했다) is more than that.
+pub(crate) fn asks_for_a_thing(words: &str) -> bool {
+    let request = re!(format!(
+        r"^{ATTACHED}?\s*((?:[가-힣A-Za-z\d·]+\s+){{0,5}}[가-힣A-Za-z\d·]+[을를])\s+(?:거듭\s+|재차\s+|함께\s+)?(?:요청|촉구|요구|당부|호소|제안|건의|주문){DONE}$"
+    ));
+    // Only nouns and their particles: no 닫고, 만나, 부순 뒤, 하면서.
+    let noun = re!(r"(?:[을를의]|에|에게|에도|께|과|와|등|및)$");
+    let joined = re!(r"(?:고|며|면서|해|하여|아|어|여|자|뒤|후|[은는던된한])$");
+    request
+        .exec(trim_marks(words))
+        .and_then(|found| found.get(1).map(str::to_owned))
+        .is_some_and(|thing| thing.split_whitespace().all(|word| noun.test(word) || !joined.test(word)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
