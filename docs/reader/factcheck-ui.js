@@ -1869,6 +1869,22 @@
     if (passage.annualCounts) card.append(annualCountSource(passage.annualCounts));
     return card;
   }
+  // An editor who asked for 서울 sees why a line about 서울특별시 is here.
+  function nameNotices(passages) {
+    const names = new Map();
+    for (const {asked, found} of passages.flatMap(passage => passage.names || []))
+      names.set(asked, (names.get(asked) || new Set()).add(found));
+    return [...names].map(([asked, forms]) => {
+      const found = [...forms];
+      return '‘' + asked + '’' + particle(asked, '을', '를') + ' ' + found.map(form => '‘' + form + '’').join(', ') +
+        particle(found.at(-1), '으로', '로') + '도 찾았습니다.';
+    });
+  }
+  // The particle for the last syllable. 로 also follows ㄹ, and the names of the letters in LH and KDI end in a vowel.
+  function particle(word, closed, open) {
+    const end = (word.charCodeAt(word.length - 1) - 0xAC00) % 28;
+    return end > 0 && !(end === 8 && open === '로') ? closed : open;
+  }
   function findPassages(keepPublisherTag = false) {
     const text = byId('document-text').value;
     const query = byId('document-query').value.trim();
@@ -1907,6 +1923,7 @@
     } else if (!lookup.gap && !lookup.transcript) {
       notices.push(passages.length ? '확인할 원문 후보 ' + passages.length + '개' : '해당 표현을 찾지 못했습니다. 다른 표현이나 원문의 표와 주석을 확인하세요.');
     }
+    notices.push(...nameNotices(passages));
     if (lookup.phraseLabelOmitted) notices.push('분리 표기된 발행처·독자층은 원자료 검색어에서 제외했습니다.');
     if (lookup.phraseLabelIncluded) notices.push('분리 표기된 발행처·독자층까지 포함해 검색했습니다.');
     if (lookup.phraseSearch === 'matched') notices.push('입력한 원자료 표현의 후보를 먼저, 기사 주장으로만 찾은 후보를 이어서 표시합니다. 시점·수치·부정 표현을 원문에서 대조하세요.');

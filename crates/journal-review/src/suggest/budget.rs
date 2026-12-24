@@ -4,9 +4,10 @@ use super::index::IndexedSource;
 use super::says_when_or_which;
 use crate::period::Period;
 use crate::source::Source;
-use crate::terms::{Terms, has_digit, terms};
+use crate::terms::{Terms, Wanted, has_digit, terms};
 use journal_source::fiscal::{self, Clause, Stage};
 use journal_source::js::{is_space, trim, unique};
+use journal_source::names::Name;
 use journal_source::re;
 
 /// A clause of a source with its budget stage.
@@ -63,19 +64,21 @@ fn budget_passages(source: &Source) -> Vec<BudgetPassage> {
 pub(super) struct BudgetQuestion<'c> {
     pub stage: Stage,
     period: Period,
-    project: Option<String>,
+    /// The forms of one name, or nothing when the claim names no project.
+    projects: Vec<String>,
     /// The words that identify the amount when the claim names no project.
-    subject: Vec<&'c str>,
+    subject: Vec<Wanted<'c>>,
 }
 
 /// The words of a claim that say what the money is for.
-fn subject_words(claim: &Terms) -> Vec<&str> {
+fn subject_words(claim: &Terms) -> Vec<Wanted<'_>> {
     let budget_vocabulary = re!(
         r"^(?:사업|항목|규모|금액|총액|부처|국회|정부|의회|요구|신청|제출|의결|배정|편성|확정|예산|본예산|결산|집행|지출|실적|실제|당초|년도|회계연도|전년|작년|금년|지난해|올해|내년|대비|얼마|원(?:이다|이었다|이었다고|인가|입니까)|늘었다|줄었다|사업비)(?:안|서|액|본|액수|된|한|도|비|량)?$"
     );
-    let words = claim.ordered.iter().map(String::as_str);
-    words
-        .filter(|word| {
+    claim
+        .wanted()
+        .into_iter()
+        .filter(|Wanted { word, .. }| {
             !says_when_or_which(word)
                 && !has_digit(word)
                 && !budget_vocabulary.test(word)
@@ -88,39 +91,41 @@ fn without_dots(text: &str) -> String {
     text.replace(['·', 'ㆍ', '・'], "")
 }
 
-/// Whether a text without spaces and dots has every word of a project name.
-fn names_project(compact: &str, project: &str) -> bool {
-    project.split(' ').all(|part| compact.contains(part))
+/// Whether a text without spaces and dots has every word of one form of a project name.
+fn names_project(compact: &str, projects: &[String]) -> bool {
+    projects.iter().any(|project| project.split(' ').all(|part| compact.contains(part)))
 }
 
 impl<'c> BudgetQuestion<'c> {
     /// `None` when the text does not ask about a budget stage.
     pub fn read(text: &str, claim: &'c Terms) -> Option<Self> {
         let stage = fiscal::request(text)?;
-        let project = fiscal::project(text);
-        let subject = if project.is_none() { subject_words(claim) } else { vec![] };
-        Some(Self { stage, period: Period::fiscal(text), project, subject })
+        let projects = fiscal::project_forms(text, |word| Name::of(word, &[text]));
+        let subject = if projects.is_empty() { subject_words(claim) } else { vec![] };
+        Some(Self { stage, period: Period::fiscal(text), projects, subject })
     }
 
     /// Whether the source is about the same project or subject.
     pub fn same_subject(&self, candidate: &IndexedSource) -> bool {
-        match &self.project {
-            Some(project) => names_project(&without_dots(&candidate.compact), project),
-            None => self.subject.iter().all(|word| candidate.words.has(word)),
+        if self.projects.is_empty() {
+            return self.subject.iter().all(|wanted| candidate.words.finds(wanted));
         }
+        names_project(&without_dots(&candidate.compact), &self.projects)
     }
 
     fn matches(&self, passage: &BudgetPassage, candidate: &IndexedSource, heading: &str) -> bool {
         if passage.clause.stage != Some(self.stage) || !passage.has_amount {
             return false;
         }
-        let Some(project) = &self.project else {
-            return self.subject.iter().all(|word| candidate.heading.has(word) || passage.words.has(word));
-        };
+        if self.projects.is_empty() {
+            let mut subject = self.subject.iter();
+            return subject.all(|wanted| candidate.heading.finds(wanted) || passage.words.finds(wanted));
+        }
         let own = passage.clause.project.as_deref().unwrap_or_default();
-        let part_of_project = |part: &str| part.is_empty() || project.split(' ').any(|p| p == part);
+        let parts = self.projects.iter().flat_map(|project| project.split(' '));
+        let part_of_project = |part: &str| part.is_empty() || parts.clone().any(|p| p == part);
         let compact = without_dots(&format!("{heading} {} {own}", passage.clause.text)).replace(is_space, "");
-        own.split(' ').all(part_of_project) && names_project(&compact, project)
+        own.split(' ').all(part_of_project) && names_project(&compact, &self.projects)
     }
 
     /// The passages that state the wanted amount for the wanted period.
@@ -189,5 +194,13 @@ mod tests {
         assert_eq!(found(claim, "결산서", "2023년 도서관 결산액 7억 원"), Some(0));
         assert_eq!(found(claim, "예산서", "2024년 도서관 요구액 7억 원"), Some(0));
         assert_eq!(found("도서관이 문을 열었다.", "", ""), None);
+    }
+
+    #[test]
+    fn a_project_is_known_by_the_other_forms_of_its_names() {
+        let claim = "2024년 복지부 돌봄 사업의 결산액은 7억 원이다.";
+        assert_eq!(found(claim, "", "2024년 복지부 돌봄 사업의 결산액은 7억 원이다"), Some(1));
+        assert_eq!(found(claim, "", "2024년 보건복지부 돌봄 사업의 결산액은 7억 원이다"), Some(1));
+        assert_eq!(found(claim, "", "2024년 교육부 돌봄 사업의 결산액은 7억 원이다"), Some(0));
     }
 }

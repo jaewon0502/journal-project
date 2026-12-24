@@ -821,6 +821,19 @@ fn a_value_is_found_beside_words_of_the_whole() {
 }
 
 #[test]
+fn a_figure_of_another_item_is_noted_for_every_form_of_a_name() {
+    let table = |name: &str| format!("구분 | 고령인구 비율(%)\n경북 | 22.6\n{name} | 18.5");
+    for (asked, printed) in [("충북", "충북"), ("충북", "충청북도"), ("LH", "한국토지주택공사")]
+    {
+        let sentence = |rate: &str| format!("{asked}의 고령인구 비율은 {rate}%다.");
+        expect(&[
+            (&sentence("22.6"), &table(printed), "22.6%:other-item"),
+            (&sentence("18.5"), &table(printed), ""),
+        ]);
+    }
+}
+
+#[test]
 fn an_age_is_in_its_age_group() {
     expect(&[
         ("40대 남성이 다쳤다.", "부상자 46세 남성", ""),

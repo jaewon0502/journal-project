@@ -35,7 +35,7 @@ pub fn with_source_phrase<'t>(
             PhraseLabel::PhraseLabelOmitted(Marked)
         });
     }
-    let hits = find_phrase(document, if keep_publisher_tag { phrase } else { stripped });
+    let hits = find_phrase(document, if keep_publisher_tag { phrase } else { stripped }, article_query);
     if hits.is_empty() {
         answer.phrase_search = Some(PhraseSearch::NoMatch);
         return answer;
@@ -61,7 +61,7 @@ fn plain_hits<'t>(answer: &Answer<'t>) -> Option<Vec<Hit<'t>>> {
     answer.passages.iter().map(hit).collect::<Option<_>>().filter(|_| is_plain)
 }
 
-fn find_phrase<'t>(document: &'t str, phrase: &str) -> Vec<Hit<'t>> {
+fn find_phrase<'t>(document: &'t str, phrase: &str, article_query: &str) -> Vec<Hit<'t>> {
     let is_stop = |word: &String| STOP.split(' ').any(|stop| stop == word);
     let words: Vec<String> =
         terms(phrase).into_iter().map(|term| term.key).filter(|word| !is_stop(word)).collect();
@@ -73,7 +73,10 @@ fn find_phrase<'t>(document: &'t str, phrase: &str) -> Vec<Hit<'t>> {
     if topics.is_empty() {
         return vec![];
     }
-    find(document, &words.join(" "), Options { require_any_term: Some(&topics), ..WITH_CONTEXT })
+    // The joined keys have lost the 차 of 제2차 대전, and only the article may say 경기 광주시.
+    let names_in = [phrase, article_query];
+    let options = Options { require_any_term: Some(&topics), names_in: &names_in, ..WITH_CONTEXT };
+    find(document, &words.join(" "), options)
 }
 
 /// The hits of the phrase and then the known ones, each paragraph once.
@@ -86,7 +89,8 @@ fn merge<'t>(hits: &[Hit<'t>], known: &[Hit<'t>]) -> Vec<PhrasePassage<'t>> {
         let (hit, phrase_match) = match (known.iter().rfind(is_same), hits.iter().find(is_same)) {
             (Some(known), Some(hit)) => {
                 let matched = unique(known.matched.iter().chain(&hit.matched).cloned());
-                (Hit { matched, ..known.clone() }, PhraseMatch::Both)
+                let names = unique(known.names.iter().chain(&hit.names).cloned());
+                (Hit { matched, names, ..known.clone() }, PhraseMatch::Both)
             }
             (Some(known), None) => (known.clone(), PhraseMatch::Article),
             (None, hit) => (Hit { wrapped_opening: None, ..hit?.clone() }, PhraseMatch::Phrase),
@@ -144,5 +148,33 @@ mod tests {
         };
         assert_eq!(label(false), Some(PhraseLabel::PhraseLabelOmitted(Marked)));
         assert_eq!(label(true), Some(PhraseLabel::PhraseLabelIncluded(Marked)));
+    }
+
+    #[test]
+    fn a_phrase_is_read_with_the_article_around_it() {
+        let names = |document: &str, query: &str, phrase: &str| -> usize {
+            let answer =
+                with_source_phrase(document, query, phrase, search(document, query, "", None), false);
+            let found = answer.passages.iter().map(|passage| match passage {
+                Passage::Phrase(found) => found.hit.names.len(),
+                Passage::Hit(hit) => hit.names.len(),
+                _ => 0,
+            });
+            found.sum()
+        };
+        assert_eq!(names("대전광역시 참전 기록", "참전 기록을 모았다", "제2차 대전 참전 기록"), 0);
+        assert_eq!(names("광주광역시 등록 자동차", "경기 광주시 자동차가 늘었다", "광주 등록 자동차"), 0);
+        assert_eq!(names("광주광역시 등록 자동차", "자동차가 늘었다", "광주 등록 자동차"), 1);
+    }
+
+    #[test]
+    fn a_paragraph_found_twice_keeps_the_names_of_both_searches() {
+        let (document, query) = ("서울특별시와 보건복지부의 돌봄 조사\n돌봄", "서울의 돌봄 조사");
+        let answer =
+            with_source_phrase(document, query, "복지부 돌봄", search(document, query, "", None), false);
+        let Some(Passage::Phrase(found)) = answer.passages.first() else { panic!("{answer:?}") };
+        let names: Vec<_> = found.hit.names.iter().map(|name| name.asked.as_str()).collect();
+        assert_eq!((found.phrase_match, names), (PhraseMatch::Both, vec!["서울", "복지부"]));
+        assert_eq!(answer.phrase_search, Some(PhraseSearch::Matched));
     }
 }

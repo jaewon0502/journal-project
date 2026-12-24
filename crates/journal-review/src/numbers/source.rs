@@ -5,6 +5,7 @@ use super::lists::List;
 use super::parse::{Amount, Figure, Label, Reading, fold, lines, number_at, read, within};
 use super::units::Unit;
 use journal_source::js::{after, trim};
+use journal_source::names;
 use journal_source::re;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -461,7 +462,7 @@ pub(super) fn noun_after(tail: &str) -> Option<&str> {
 
 pub(super) fn same_name(a: &str, b: &str) -> bool {
     let number = |name: &str| name.starts_with(|c: char| c.is_ascii_digit());
-    a == b || !number(a) && !number(b) && (a.contains(b) || b.contains(a))
+    a == b || !number(a) && !number(b) && (a.contains(b) || b.contains(a) || names::is_same(a, b))
 }
 
 #[cfg(test)]

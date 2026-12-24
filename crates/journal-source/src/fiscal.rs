@@ -3,6 +3,7 @@
 //! A stage is a search constraint. It says nothing about whether an amount is correct.
 
 use crate::js::{Caps, Re, before, nfkc, trim, unique};
+use crate::names::Name;
 use crate::re;
 use serde::{Deserialize, Serialize};
 
@@ -202,15 +203,50 @@ pub fn years(text: &str) -> Vec<String> {
 
 /// The project, or the spending authority and line item, that the text names.
 pub fn project(text: &str) -> Option<String> {
+    let parts: Vec<_> = project_words(text).iter().map(|words| words.concat()).collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// The project of a question as [`project`] gives it, and then as a source can print it: the
+/// 돌봄 사업 of 복지부 is also that of 보건복지부. `name` reads the names of the question.
+pub fn project_forms(text: &str, name: impl Fn(&str) -> Option<Name>) -> Vec<String> {
+    let name = |word: &str| name(&word.to_lowercase());
+    let mut forms = vec![];
+    for words in project_words(text) {
+        // 개인정보 보호위원회 is one name.
+        let mut parts: Vec<String> = vec![];
+        for word in words {
+            match parts.last_mut() {
+                Some(last) if name(&format!("{last}{word}")).is_some() => last.push_str(&word),
+                _ => parts.push(word),
+            }
+        }
+        let mut space = if forms.is_empty() { "" } else { " " };
+        for part in parts {
+            let others = name(&part).map_or(&[][..], |name| name.others());
+            let others = others.iter().map(|form| form.to_uppercase());
+            let ends: Vec<String> = std::iter::once(part).chain(others).collect();
+            let starts = if forms.is_empty() { vec![String::new()] } else { forms };
+            let joined =
+                |start: &String| ends.iter().map(|end| format!("{start}{space}{end}")).collect::<Vec<_>>();
+            forms = starts.iter().flat_map(joined).collect();
+            space = "";
+        }
+    }
+    forms
+}
+
+/// The words of each part of a project name.
+fn project_words(text: &str) -> Vec<Vec<String>> {
     // Common suffixes such as '주거 지원' occur in otherwise different program names.
     let named =
         re!(r"(?<![가-힣A-Za-z0-9-])((?:[가-힣A-Za-z0-9-]{1,32}\s+){1,5})사업(?:[은는이가의을에]|\s|$)");
     if let Some(words) = named.exec(text).and_then(|found| found.get(1)) {
         let words = re!(r"\s+").split(trim(words));
         let start = words.iter().rposition(|word| ends_before_name(word)).map_or(0, |at| at + 1);
-        let name = words[start..].concat();
-        if !name.is_empty() {
-            return Some(name);
+        let name = &words[start..];
+        if name.iter().any(|word| !word.is_empty()) {
+            return vec![name.iter().map(|word| (*word).to_owned()).collect()];
         }
     }
     // A fiscal total can identify its spending authority or line item without
@@ -221,8 +257,7 @@ pub fn project(text: &str) -> Option<String> {
     let item = re!(r"의료비|교육비|인건비|운영비|연구비|시설비|홍보비|재료비|복지비|교통비|총수입|세입")
         .exec(text)
         .map(|found| found.all().to_owned());
-    let parts: Vec<_> = authority.into_iter().chain(item).collect();
-    (!parts.is_empty()).then(|| parts.join(" "))
+    authority.into_iter().chain(item).map(|part| vec![part]).collect()
 }
 
 /// Whether a word before a project name belongs to the sentence, not the name.

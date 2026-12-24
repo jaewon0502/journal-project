@@ -4,7 +4,7 @@ use super::budget::BudgetPassage;
 use crate::period::Period;
 use crate::phase::{Phase, budget_phase, revision_phase, source_phase};
 use crate::source::Source;
-use crate::terms::{Terms, terms};
+use crate::terms::{Terms, Wanted, terms};
 use journal_source::js::{is_space, nfkc, trim};
 use journal_source::re;
 use std::cell::OnceCell;
@@ -85,16 +85,17 @@ impl<'s> Index<'s> {
         Self { sources, slots }
     }
 
-    /// The one word of each title slot that a claim names.
-    pub(super) fn asked(&self, claim: &Terms) -> Vec<Option<&String>> {
-        let only_named = |slot: &'_ Vec<String>| slot.iter().filter(|word| claim.has(word)).count() == 1;
-        let slots = self.slots.iter();
-        slots
-            .map(|slot| {
-                slot.iter().find(|word| claim.has(word)).filter(|_| slot.len() >= 2 && only_named(slot))
-            })
-            .collect()
+    /// The one word of each title slot that a claim names. Two forms of one name are one word.
+    pub(super) fn asked(&self, claim: &Terms) -> Vec<Option<Wanted<'_>>> {
+        self.slots.iter().map(|slot| asked_word(slot, claim)).collect()
     }
+}
+
+fn asked_word<'a>(slot: &'a [String], claim: &Terms) -> Option<Wanted<'a>> {
+    let named: Vec<_> = slot.iter().map(|word| Wanted::new(word)).filter(|word| claim.finds(word)).collect();
+    let first = named.iter().find(|wanted| claim.has(wanted.word)).or(named.first())?;
+    let is_first = |wanted: &Wanted| wanted.word == first.word || wanted.is_same(first);
+    (slot.len() >= 2 && named.iter().all(is_first)).then_some(*first)
 }
 
 #[cfg(test)]
@@ -107,8 +108,25 @@ mod tests {
         let sources = ["북구 도서관 현황", "남구 도서관 현황", "북구 공원 현황", "도서관"].map(source);
         let index = Index::new(&sources);
         assert_eq!(index.slots.iter().filter(|slot| slot.len() == 2).count(), 2);
-        let asked: Vec<_> = index.asked(&terms("남구 도서관", false)).into_iter().flatten().collect();
-        assert_eq!(asked, ["남구", "도서관"]);
-        assert!(index.asked(&terms("북구와 남구 공원", false)).into_iter().flatten().eq(["공원"]));
+        let asked = |claim: &str| -> Vec<String> {
+            let words = index.asked(&terms(claim, false)).into_iter().flatten();
+            words.map(|wanted| wanted.word.to_owned()).collect()
+        };
+        assert_eq!(asked("남구 도서관"), ["남구", "도서관"]);
+        assert_eq!(asked("북구와 남구 공원"), ["공원"]);
+    }
+
+    #[test]
+    fn a_slot_can_hold_another_form_of_the_name_asked_for() {
+        let asked = |slot: &[&str], claim: &str| {
+            let slot: Vec<String> = slot.iter().map(|word| (*word).to_owned()).collect();
+            asked_word(&slot, &terms(claim, false)).map(|wanted| wanted.word.to_owned())
+        };
+        assert_eq!(asked(&["부산광역시", "서울특별시"], "서울 도서관").as_deref(), Some("서울특별시"));
+        assert_eq!(asked(&["서울특별시", "서울"], "서울 도서관").as_deref(), Some("서울"));
+        // One short form of two ministries, and two places.
+        assert_eq!(asked(&["산업통상부", "산업통상자원부"], "산업부 대책"), None);
+        assert_eq!(asked(&["부산광역시", "서울특별시"], "서울과 부산"), None);
+        assert_eq!(asked(&["서울특별시"], "서울"), None);
     }
 }

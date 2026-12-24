@@ -34,6 +34,7 @@ const WITH_CONTEXT: Options = Options {
     industry_context: "",
     passage_filter: None,
     require_any_term: None,
+    names_in: &[],
 };
 
 /// Find passages of a document to compare with a sentence of an article.
@@ -109,7 +110,7 @@ fn trend_answer<'t>(
         answer.gap = coverage_notice(document, query).into();
     }
     if table.state == State::NeedsContext {
-        let options = Options { industry_context: context, ..WITH_CONTEXT };
+        let options = Options { industry_context: context, names_in: &[query, context], ..WITH_CONTEXT };
         answer.passages = find(document, query, options).into_iter().map(Passage::Hit).collect();
         return answer;
     }
@@ -166,6 +167,7 @@ fn ordinary<'t>(
         matrix_navigation: matrix_navigation.as_ref(),
         fiscal_targets: budget.as_ref().map(|budget| &budget.targets),
         industry_context: context,
+        names_in: &[query, context],
         ..WITH_CONTEXT
     };
     answer.passages = find(document, query, options).into_iter().map(Passage::Hit).collect();

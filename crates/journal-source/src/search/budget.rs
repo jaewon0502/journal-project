@@ -9,6 +9,7 @@ use crate::finder::{FiscalTarget, SourceRow, find, source_rows};
 use crate::fiscal::{self, Clause, Stage};
 use crate::fiscal_table::{self, Finding, ReserveRows};
 use crate::js::{Re, trim, unique};
+use crate::names::Name;
 use crate::re;
 use crate::source::Row;
 use std::collections::HashMap;
@@ -26,7 +27,8 @@ pub(super) fn fiscal_prose(text: &str, query: &str) -> Option<FiscalProse> {
     if re!(r"[\t|｜\f]|\S {2,}\S|^[ 　]*[（(]?단\s*위\s*[:：]", "mu").test(text) {
         return None;
     }
-    let asked = Asked { stage, years: fiscal::years(query), project: fiscal::project(query) };
+    let projects = fiscal::project_forms(query, |word| Name::asked(word, &[query]));
+    let asked = Asked { stage, years: fiscal::years(query), projects };
     let target = |source: SourceRow| Some((source.row.paragraph, asked.target(source.row.text)?));
     let targets: HashMap<_, _> = source_rows(text).into_iter().filter_map(target).collect();
     let is_covered = targets.values().any(|target| target.stage.is_some());
@@ -37,7 +39,8 @@ pub(super) fn fiscal_prose(text: &str, query: &str) -> Option<FiscalProse> {
 struct Asked {
     stage: Stage,
     years: Vec<String>,
-    project: Option<String>,
+    /// The forms of one name, or nothing when the question names no project.
+    projects: Vec<String>,
 }
 
 impl Asked {
@@ -50,12 +53,13 @@ impl Asked {
         let mut clauses = fiscal::clauses(text);
         clauses.retain(|clause| self.allows(clause));
         // Clauses that name the project say nothing about the scope of others.
-        let names_project = |clause: &Clause| self.project.is_some() && clause.project == self.project;
+        let names_project =
+            |clause: &Clause| clause.project.as_ref().is_some_and(|name| self.projects.contains(name));
         let target = |named: bool| {
             let clauses: Vec<_> = clauses.iter().filter(|clause| names_project(clause) == named).collect();
             let years = clauses.iter().flat_map(|clause| &clause.years);
             let covered = unique(years.filter(|year| self.years.contains(year))).len();
-            let is_covered = (self.project.is_none() || named) && covered == self.years.len();
+            let is_covered = (self.projects.is_empty() || named) && covered == self.years.len();
             FiscalTarget {
                 rank: 1 + usize::from(named) + covered,
                 text: clauses.iter().map(|clause| clause.text.as_str()).collect::<Vec<_>>().join(" "),
@@ -70,7 +74,8 @@ impl Asked {
     fn allows(&self, clause: &Clause) -> bool {
         clause.stage == Some(self.stage)
             && states_amount(&clause.text)
-            && (self.project.is_none() || clause.project.is_none() || clause.project == self.project)
+            && (self.projects.is_empty()
+                || clause.project.as_ref().is_none_or(|name| self.projects.contains(name)))
             && (self.years.is_empty()
                 || clause.years.is_empty()
                 || clause.years.iter().any(|year| self.years.contains(year)))
@@ -321,6 +326,24 @@ mod tests {
         let other_year = fiscal_prose(text, "도서관 사업의 2022년 본예산은 얼마인가?").unwrap();
         assert!(other_year.targets.is_empty() && other_year.gap.is_some());
         assert!(fiscal_prose(&format!("{text}\n(단위: 억원)"), "도서관 사업의 2024년 본예산은?").is_none());
+    }
+
+    #[test]
+    fn a_project_has_the_forms_of_the_names_in_it() {
+        for (asked, printed) in [
+            ("복지부", "보건복지부"),
+            ("보건복지부", "복지부"),
+            ("서울시", "서울특별시"),
+            ("전북", "전북특별자치도"),
+            ("개인정보위", "개인정보 보호위원회"),
+        ] {
+            let text = format!(
+                "{printed} 돌봄 사업의 2024년 본예산은 30억 원이다.\n교육부 돌봄 사업의 2024년 본예산은 40억 원이다."
+            );
+            let prose =
+                fiscal_prose(&text, &format!("{asked} 돌봄 사업의 2024년 본예산은 얼마인가?")).unwrap();
+            assert_eq!((prose.targets.keys().collect::<Vec<_>>(), prose.gap), (vec![&1], None), "{asked}");
+        }
     }
 
     #[test]
