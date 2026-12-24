@@ -224,6 +224,7 @@
         sourcePdfHash = source.pdfSha256 || '';
         setLocationReview(false);
         editingId = source.id;
+        detailsFrom = null;
         for (const field of sourceFields) byId('source-' + field).value = source[field] || '';
         byId('source-form-title').textContent = '원자료 수정';
         byId('source-save').textContent = '수정 적용';
@@ -246,6 +247,42 @@
     prefillId = source?.id || null;
     sourceBaseline = workspace.sourceDefaults(source);
     for (const key of documentFields) byId('source-' + key).value = sourceBaseline[key];
+  }
+  // The document whose title, address and version are in the form, with those values.
+  // Once the excerpt comes from other text, the editor confirms them before saving.
+  let detailsFrom = null;
+  const squeezed = text => text.replace(/\s+/gu, '');
+  const documentDetails = () => ['title', 'url', 'version'].map(key => byId('source-' + key).value.trim());
+  function openedDocument() {
+    const file = window.JournalDocumentFile;
+    return {text:squeezed(byId('document-text').value), file:JSON.stringify([file?.webInfo, file?.pdfSha256])};
+  }
+  function hasExcerpt(text, excerpt) {
+    const parts = excerpt.split(/\[?(?:…|\.{3})\]?/u).map(squeezed).filter(Boolean);
+    return parts.length > 0 && parts.every(part => text.includes(part));
+  }
+  function detailsFit(opened) {
+    // Text may be added before or after a pasted part. In the middle it is a quotation in another document.
+    if (detailsFrom?.file) return detailsFrom.file === opened.file &&
+      (opened.text.startsWith(detailsFrom.text) || opened.text.endsWith(detailsFrom.text));
+    // Only the excerpt is known after a work file is reopened or when it was typed by hand.
+    const excerpt = detailsFrom ? detailsFrom.text : sources.find(source => source.id === (editingId || prefillId))?.excerpt;
+    return !excerpt || hasExcerpt(opened.text, excerpt);
+  }
+  function keepsDetails() {
+    const owner = sources.find(source => source.id === (editingId || prefillId));
+    const before = detailsFrom?.details || (owner ? [owner.title, workspace.sourceDefaults(owner).url, owner.version] : []);
+    return documentDetails().some((value, i) => value && value === before[i]);
+  }
+  // Another excerpt of the document these details were entered for needs no second review.
+  const detailsReviewed = () => !!detailsFrom && !detailsFrom.typed && detailsFit(openedDocument()) &&
+    documentDetails().every((value, i) => value === detailsFrom.details[i]);
+  // Details typed beside an excerpt belong to its document, unless some are left from another one.
+  function claimTypedDetails() {
+    const opened = openedDocument(), text = byId('source-excerpt').value;
+    if (!text.trim() || !documentDetails().some(Boolean) || detailsReviewed() ||
+        (!byId('source-location-review').hidden && keepsDetails())) return;
+    detailsFrom = {...(hasExcerpt(opened.text, text) ? opened : {text}), details:documentDetails(), typed:true};
   }
   function offerDocumentInfo(proposal) {
     const area = byId('pdf-source-options');
@@ -283,6 +320,7 @@
           if (!documentFieldsMatch({}) && !documentFieldsMatch(sourceBaseline) && !documentFieldsMatch(info) &&
               !confirm('작성한 자료 이름·주소·판본·최초 원문 주소를 선택한 문서 정보로 바꿀까요?')) return;
           fillDocumentFields(source);
+          detailsFrom = {...openedDocument(), details:documentDetails()};
           dirty = true;
           sourceDraftEdited();
           message('source-status', '‘' + info.title + '’의 문서 정보를 채웠습니다. 이번 발췌문의 위치를 원본과 대조하세요.');
@@ -299,14 +337,16 @@
     const area = byId('web-source-options');
     area.replaceChildren();
     area.hidden = true;
-    if (!info) return /^(게시|수정) \d{4}-\d{2}-\d{2}/.test(byId('source-version').value);
+    if (!info) return /^(게시|수정) \d{4}-\d{2}-\d{2}/.test(byId('source-version').value) && !detailsReviewed();
 
-    const version = [info.published && '게시 ' + info.published, info.modified && '수정 ' + info.modified]
+    const version = info.version || [info.published && '게시 ' + info.published, info.modified && '수정 ' + info.modified]
       .filter(Boolean).join(' · ');
     const fields = {title:info.title, url:info.url, version};
+    const reviewed = detailsReviewed();
     // A new web excerpt may inherit the default metadata of the preceding source.
     // A matching URL alone cannot distinguish two saved revisions of a web page.
-    if (!editingId && prefillId && (!info.url || sourceBaseline.url !== info.url || !version || sourceBaseline.version !== version)) {
+    // Articles of one statute share both, so there the title has to match as well.
+    if (!reviewed && !editingId && prefillId && ((info.kind && sourceBaseline.title !== info.title) || !info.url || sourceBaseline.url !== info.url || !version || sourceBaseline.version !== version)) {
       for (const key of documentFields) {
         const input = byId('source-' + key);
         if (!typedDocumentFields.has(key) && input.value === sourceBaseline[key]) input.value = '';
@@ -314,17 +354,18 @@
       prefillId = null;
       sourceBaseline = workspace.sourceDefaults();
     }
-    const needsDocumentReview = Object.entries(fields).some(([key, proposed]) => {
+    const needsDocumentReview = !reviewed && Object.entries(fields).some(([key, proposed]) => {
       const current = byId('source-' + key).value.trim();
       return current && current !== proposed;
     });
     if (editingId) return needsDocumentReview;
     area.hidden = false;
-    area.append(node('p', '파일에 표시된 자료 이름과 주소, 게시·수정 시각을 원본과 대조하세요. 게시 시각은 문서의 공개 시점입니다.', 'hint'));
+    area.append(node('p', info.version ? '파일에 표시된 자료 이름과 주소, 판본을 원본과 대조하세요.'
+      : '파일에 표시된 자료 이름과 주소, 게시·수정 시각을 원본과 대조하세요. 게시 시각은 문서의 공개 시점입니다.', 'hint'));
     area.append(node('p', [info.title || '자료 이름 확인 필요', info.url || '문서 주소 확인 필요',
-      '게시 ' + (info.published || '확인 필요'), '수정 ' + (info.modified || '확인 필요')].join(' · '), 'meta'));
+      ...(info.version ? [info.version] : ['게시 ' + (info.published || '확인 필요'), '수정 ' + (info.modified || '확인 필요')])].join(' · '), 'meta'));
     if (!Object.values(fields).some(Boolean)) return needsDocumentReview;
-    const use = button('확인한 웹문서 정보 입력', () => {
+    const use = button(info.kind ? '확인한 문서 정보 입력' : '확인한 웹문서 정보 입력', () => {
       if (!use.isConnected || window.JournalDocumentFile?.webInfo !== info || editingId) return;
       const changes = Object.entries(fields).filter(([key, value]) => value && byId('source-' + key).value !== value);
       if (!changes.length) return;
@@ -338,7 +379,9 @@
         input.value = value;
         input.dispatchEvent(new Event('input', {bubbles:true}));
       }
-      message('source-status', '웹문서 정보를 입력했습니다. 원본에서 발췌 위치와 날짜의 뜻을 확인하세요.');
+      detailsFrom = {...openedDocument(), details:documentDetails()};
+      message('source-status', info.kind ? '문서 정보를 입력했습니다. 원본에서 발췌 위치와 판본을 확인하세요.'
+        : '웹문서 정보를 입력했습니다. 원본에서 발췌 위치와 날짜의 뜻을 확인하세요.');
       byId('source-locator').focus();
     });
     area.append(use);
@@ -371,7 +414,10 @@
     } catch { /* The editor may still be typing the document address. */ }
     return '';
   }
-  function setLocationReview(visible, checked = false) {
+  // Set while the review is shown only because details of another document are left in the form.
+  let staleDetailsOnly = false;
+  function setLocationReview(visible, checked = false, staleOnly = false) {
+    staleDetailsOnly = visible && staleOnly;
     byId('source-location-review').hidden = !visible;
     byId('source-location-checked').checked = visible && checked;
     byId('source-location-summary').textContent = visible
@@ -426,6 +472,7 @@
     sourcePdfHash = '';
     setLocationReview(false);
     editingId = null;
+    detailsFrom = null;
     byId('source-form').reset();
     fillDocumentFields(reuse);
     byId('source-form-title').textContent = '원자료 추가';
@@ -995,7 +1042,10 @@
       }
       for (const draft of drafts.values()) { draft.acknowledged = false; draft.correctionChecked = false; draft.contentChecked = false; }
       dirty = true;
+      const opened = openedDocument();
+      const excerptOwner = [opened, detailsFrom].find(from => from && hasExcerpt(from.text, source.excerpt));
       clearSourceForm(source);
+      if (excerptOwner) detailsFrom = {text:excerptOwner.text, file:excerptOwner.file, details:documentDetails()};
       refresh(false, comparison && !comparison.previous ? comparison : null);
       if (rowDraft) {
         byId('sources-panel').open = false;
@@ -1030,7 +1080,9 @@
     offerPdfLocation(proposal);
     offerDocumentInfo(proposal);
     const needsDocumentReview = offerWebDocumentInfo(window.JournalDocumentFile?.webInfo);
-    setLocationReview(inheritsLocation || needsDocumentReview);
+    const stale = keepsDetails() && !detailsFit(openedDocument());
+    setLocationReview(inheritsLocation || needsDocumentReview || stale, false, !inheritsLocation && !needsDocumentReview);
+    claimTypedDetails();
     sourceDraftEdited();
     const span = entry.startParagraph && entry.startParagraph !== entry.paragraph
       ? entry.startParagraph + '~' + entry.paragraph : entry.paragraph;
@@ -1674,8 +1726,11 @@
       message('source-status', '문서 주소를 바꿨습니다. 새 주소에서 확인한 PDF 쪽번호를 입력하세요.');
     }
     if (!byId('source-location-review').hidden && ['source-title', 'source-url', 'source-version', 'source-pdfPage', 'source-locator', 'source-excerpt'].includes(event.target.id)) {
-      setLocationReview(true);
+      setLocationReview(!staleDetailsOnly || keepsDetails(), false, staleDetailsOnly);
     }
+    if (event.target.id === 'source-excerpt' && detailsFrom?.file && event.target.value.trim() && keepsDetails() &&
+        !hasExcerpt(detailsFrom.text, event.target.value)) setLocationReview(true, false, byId('source-location-review').hidden || staleDetailsOnly);
+    if (['title', 'url', 'version'].includes(documentField)) claimTypedDetails();
     sourceDraftEdited();
   });
   byId('return-source-draft').addEventListener('click', () => {
@@ -1832,6 +1887,7 @@
         suggestedLocator = byId('source-locator').value;
       if (['pending', 'confirmed'].includes(w.sourceDraft.locationReview))
         setLocationReview(true, w.sourceDraft.locationReview === 'confirmed');
+      if (!edit) claimTypedDetails();
       refresh();
       const target = currentRow();
       if (w.article === w.articleDraft && sourceDraftIsDirty()) {

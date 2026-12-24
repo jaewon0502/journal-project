@@ -85,8 +85,8 @@ test('UTF-8 TXT에서 문단을 찾되 일반 텍스트의 쪽 표지를 PDF 연
   const area = p.find('2024년 7월 참가자는 92명이다.');
   assert.match(area.textContent, /92명/);
   assert.equal(area.querySelector('[data-source-physical-page]'), null);
-  for (const [name, contents, pattern] of [['빈.txt', ' \n\t', /본문이 있는 UTF-8/], ['다른.json', '{"format":"other"}', /PDF 검색 파일 형식/],
-    ['원본.pdf', pdfBytes, /TXT 또는 PDF에서 만든 검색 파일/]]) {
+  for (const [name, contents, pattern] of [['빈.txt', ' \n\t', /본문이 있는 UTF-8/], ['다른.json', '{"format":"other"}', /PDF·한글 문서·법령에서 만든 검색 파일인지/],
+    ['원본.pdf', pdfBytes, /PDF·한글 문서·법령에서 만든 검색 파일\(\.json\)/]]) {
     await p.upload('document-file', name, contents, pattern);
     assert.equal(p.el('document-text').value, text);
     assert.match(area.textContent, /92명/);
@@ -628,4 +628,362 @@ test('검색 파일에 적힌 추출 도구를 알리고 기록이 없는 이전
   made.pages[0] += '다른 추출본';
   await p.upload('document-file', '새검색.json', JSON.stringify({...made, extractor:'journal-pdf 0.1.0'}),
     /추출 도구는 journal-pdf 0\.1\.0입니다/);
+});
+
+const clause = '제7조(이용 시간) ① 자료실은 오전 9시부터 오후 6시까지 연다.';
+const statement = '이용자 모임은 자료실을 밤 9시까지 열어야 한다고 밝혔다.';
+function documentFile(changes = {}, source = {}) {
+  return {format:'journal-document-text-v1', kind:'law', name:'가상 자료실법 제7조', sha256:'', extractor:'journal-law 0.1.0',
+    source:{title:'가상 자료실법 제7조', url:'https://law.example/room', published:'', modified:'', version:'시행 2026-01-02 · 법률 제1호', ...source},
+    notes:['별표는 싣지 않았습니다.'], text:'제2장 이용\n' + clause, ...changes};
+}
+const documentValues = p => ['title','url','version'].map(key => p.el('source-' + key).value);
+function useParagraph(p, claim) {
+  const area = p.find(claim);
+  [...area.querySelectorAll('button')].find(button => button.textContent === '이 문단을 발췌문으로 사용').click();
+  return p.el('web-source-options').querySelector('button');
+}
+function saveSource(p, locator = '본문') {
+  p.type('source-locator', locator);
+  p.el('source-save').click();
+  return p.el('source-count').textContent;
+}
+
+test('법령·한글 문서에서 만든 검색 파일의 이름·추출 도구·주의를 알리고 확인한 문서 정보를 입력한다', async t => {
+  const p = editor(t);
+  await p.upload('document-file', '법령.json', JSON.stringify(documentFile()),
+    /^가상 자료실법 제7조 본문을 불러왔습니다\. 추출 도구는 journal-law 0\.1\.0입니다\. 시행 2026-01-02 · 법률 제1호 · 별표는 싣지 않았습니다\.$/);
+  assert.equal(p.el('document-text').value, '제2장 이용\n' + clause);
+  assert.equal(p.el('document-pdf-panel').hidden, true);
+  const use = useParagraph(p, clause);
+  assert.equal(use.textContent, '확인한 문서 정보 입력');
+  assert.deepEqual(documentValues(p), ['','','']);
+  use.click();
+  assert.deepEqual(documentValues(p), ['가상 자료실법 제7조','https://law.example/room','시행 2026-01-02 · 법률 제1호']);
+  assert.equal(saveSource(p, '제1항'), '· 1개');
+  const hwp = documentFile({kind:'hwpx', name:'보도자료.hwpx', sha256:'a'.repeat(64), extractor:'journal-hwp 0.1.0', notes:[]},
+    {title:'이용 안내', url:'', version:'', published:'2026-03-04'});
+  await p.upload('document-file', '보도자료.json', '\uFEFF' + JSON.stringify(hwp), /^보도자료\.hwpx 본문.*journal-hwp 0\.1\.0입니다\. 게시 2026-03-04 · 수정 확인 필요$/);
+  useParagraph(p, clause).click();
+  assert.deepEqual(documentValues(p), ['이용 안내','','게시 2026-03-04']);
+  // The same words from another original are another edition.
+  await p.upload('document-file', '보도자료.json', JSON.stringify(hwp), /이미 불러온 본문/);
+  await p.upload('document-file', '보도자료.json', JSON.stringify({...hwp, sha256:'b'.repeat(64)}), /본문을 불러왔습니다/);
+});
+
+test('형식이 어긋난 법령·한글 문서 검색 파일은 열지 않고 현재 본문을 유지한다', async t => {
+  const p = editor(t);
+  p.type('document-text', statement);
+  const hash = 'a'.repeat(64);
+  for (const broken of [documentFile({kind:'pdf'}), documentFile({name:' '}), documentFile({sha256:hash}), documentFile({kind:'hwp'}),
+    documentFile({kind:'hwp', sha256:'A'.repeat(64)}), documentFile({extractor:''}), documentFile({notes:'주의'}), documentFile({notes:['']}),
+    documentFile({name:'두\n줄'}), documentFile({source:null}), documentFile({text:['본문']}), documentFile({text:'본문\u0000'}),
+    documentFile({}, {title:undefined}), documentFile({}, {version:3}), documentFile({}, {url:'file:///etc/hosts'}), documentFile({}, {url:'/room'}),
+    documentFile({}, {url:'https://name@law.example/'}), documentFile({}, {published:'2026-02-30'}), documentFile({}, {modified:'2026.01.02'})]) {
+    p.el('document-file-status').textContent = '';
+    await p.upload('document-file', '문서.json', JSON.stringify(broken), /한글 문서·법령 검색 파일의 형식이 올바르지 않습니다/);
+  }
+  await p.upload('document-file', '문서.json', JSON.stringify(documentFile({text:' \n'})), /읽을 수 있는 본문이 없습니다/);
+  assert.equal(p.el('document-text').value, statement);
+  assert.equal(p.w.JournalDocumentFile.webInfo, null);
+});
+
+test('법령을 등록한 뒤 다른 글을 붙여넣으면 남아 있는 자료 정보를 확인해야 등록한다', async t => {
+  for (const paste of ['document-text', 'source-excerpt']) {
+    const p = editor(t);
+    await p.upload('document-file', '법령.json', JSON.stringify(documentFile()), /본문을 불러왔습니다/);
+    useParagraph(p, clause).click();
+    assert.equal(saveSource(p), '· 1개');
+    assert.equal(p.el('source-title').value, '가상 자료실법 제7조');
+    p.type(paste, statement);
+    if (paste === 'document-text') useParagraph(p, statement);
+    assert.equal(p.el('source-excerpt').value, statement);
+    assert.equal(p.el('source-location-review').hidden, false);
+    assert.equal(saveSource(p), '· 1개');
+    assert.match(p.el('source-status').textContent, /자료 이름·주소·판본을 원문에서 대조/);
+    p.type('source-title', '이용자 모임 성명');
+    p.type('source-url', 'https://group.example/statement');
+    assert.equal(saveSource(p), '· 1개');
+    p.el('source-location-checked').click();
+    assert.equal(saveSource(p), '· 1개');
+    // Nothing of the law is left, so there is nothing to confirm.
+    p.type('source-version', '2026-05-06 발표');
+    assert.equal(p.el('source-location-review').hidden, true);
+    assert.equal(saveSource(p), '· 2개');
+    assert.equal((await savedWork(p)).sources[1].title, '이용자 모임 성명');
+  }
+});
+
+test('등록하기 전에 발췌문만 다른 글로 바꿔도 파일에서 채운 자료 정보를 확인하게 한다', async t => {
+  const p = editor(t);
+  await p.upload('document-file', '법령.json', JSON.stringify(documentFile()), /본문을 불러왔습니다/);
+  useParagraph(p, clause).click();
+  p.type('source-excerpt', '자료실은 오전 9시부터 […] 연다.');
+  assert.equal(p.el('source-location-review').hidden, true);
+  p.type('source-excerpt', statement);
+  assert.equal(p.el('source-location-review').hidden, false);
+  assert.equal(saveSource(p), '· 0개');
+});
+
+test('같은 문서에서 이어서 발췌하면 자료 정보를 다시 확인하지 않는다', async t => {
+  const second = '제8조(대출) ① 자료는 한 번에 다섯 권까지 빌린다.';
+  const p = editor(t);
+  const hwp = documentFile({kind:'hwp', sha256:'a'.repeat(64), text:clause + '\n' + second}, {url:'', version:'', published:'2026-03-04'});
+  await p.upload('document-file', '문서.json', JSON.stringify(hwp), /본문을 불러왔습니다/);
+  useParagraph(p, clause).click();
+  p.type('source-url', 'https://office.example/notice');
+  p.type('source-title', '이용 안내문');
+  assert.equal(saveSource(p), '· 1개');
+  useParagraph(p, second);
+  assert.equal(p.el('source-location-review').hidden, true);
+  assert.deepEqual(documentValues(p), ['이용 안내문','https://office.example/notice','게시 2026-03-04']);
+  assert.equal(saveSource(p), '· 2개');
+  // Pasted text: adding the next part of the same document keeps its details.
+  p.type('document-text', statement);
+  useParagraph(p, statement);
+  p.type('source-title', '이용자 모임 성명');
+  p.el('source-location-checked').click();
+  p.type('source-locator', '첫 문단');
+  p.el('source-location-checked').click();
+  p.el('source-save').click();
+  assert.equal(p.el('source-count').textContent, '· 3개');
+  p.type('document-text', statement + '\n모임은 회원 40명의 서명도 함께 냈다.');
+  useParagraph(p, '모임은 회원 40명의 서명도 함께 냈다.');
+  assert.equal(p.el('source-location-review').hidden, true);
+  assert.equal(saveSource(p), '· 4개');
+});
+
+test('주소와 판본이 같은 다른 조문을 열면 앞 조문의 이름을 남기지 않는다', async t => {
+  const second = '제8조(대출) ① 자료는 한 번에 다섯 권까지 빌린다.';
+  const p = editor(t);
+  await p.upload('document-file', '제7조.json', JSON.stringify(documentFile()), /본문을 불러왔습니다/);
+  useParagraph(p, clause).click();
+  assert.equal(saveSource(p), '· 1개');
+  await p.upload('document-file', '제8조.json', JSON.stringify(documentFile({name:'가상 자료실법 제8조', text:second}, {title:'가상 자료실법 제8조'})), /제8조 본문/);
+  const use = useParagraph(p, second);
+  assert.deepEqual(documentValues(p), ['','','']);
+  use.click();
+  assert.equal(p.el('source-title').value, '가상 자료실법 제8조');
+  assert.equal(p.el('source-location-review').hidden, true);
+  assert.equal(saveSource(p), '· 2개');
+});
+
+const longBody = Array.from({length:12}, (_, i) => '<p>자료실 이용 기록 ' + (i + 1) + '번 항목은 월별 방문자와 대출 권수를 함께 적었다.</p>').join('');
+const newsPage = (inside, before = '<h1>자료실 이용 늘어</h1>') => '<title>자료실 이용 늘어 - 가상일보</title><meta property="og:title" content="자료실 이용 늘어">' + inside(before);
+
+test('본문 표지가 하나인 기사는 article이 겹치거나 전체가 양식 안에 있어도 그 본문만 읽는다', t => {
+  const {w} = editor(t), parse = w.JournalWebDocument.parse;
+  const mark = body => '<div itemprop="articleBody">' + body + '</div>';
+  const chrome = '<p>기사를 공유합니다</p><article><p>이 기자의 다른 기사</p></article>';
+  const plain = parse(newsPage(h => '<article>' + h + chrome + '<article>' + mark(longBody) + '</article></article><article><p>많이 본 기사</p></article>'));
+  assert.equal(plain.text.split('\n').length, 12);
+  assert.doesNotMatch(plain.text, /공유|다른 기사|많이 본/);
+  assert.equal(plain.web.short, false);
+  assert.equal(parse(newsPage(h => '<form><div>' + h + mark(longBody) + '</div></form>')).text, plain.text);
+  assert.equal(parse(newsPage(h => h + mark('<article>' + longBody + '</article>'))).text, plain.text);
+  assert.equal(parse(newsPage(h => h + mark(longBody + '<button>크게</button><article><p>구독 안내</p></article>'))).text, plain.text);
+  // Another story's headline, two bodies, or more text outside the mark: leave it to the page structure, which refuses.
+  assert.throws(() => parse(newsPage(h => '<main>' + h + '<p>기사</p><article><h1>다른 기사 제목</h1>' + mark(longBody) + '</article></main>')), /단일 기사/);
+  assert.throws(() => parse(newsPage(h => h + mark(longBody) + mark(longBody))), /단일 기사/);
+  assert.throws(() => parse(newsPage(h => '<main>' + h + longBody + longBody + '<div><h3>다른 기사</h3>' + mark(longBody) + '</div></main><article><p>가</p></article><article><p>나</p></article>')), /단일 기사/);
+  // Without a mark, menus left after removing the nested body are not a body.
+  assert.throws(() => parse(newsPage(h => '<article>' + h + '<p>기사를 공유합니다</p><article>' + longBody + '</article></article>')), /단일 기사/);
+});
+
+test('본문에 섞인 다른 글 링크는 빼고 몇 개를 뺐는지 알린다', async t => {
+  const p = editor(t), parse = p.w.JournalWebDocument.parse;
+  const page = extra => newsPage(h => h + '<div itemprop="articleBody">' + longBody + extra + '</div>');
+  const boxes = '<section><h4>관련기사</h4><ul><li><a href="/1">다른 기사 하나</a></li></ul></section>' +
+    '<div><a href="/2"><p>다른 기사 둘</p></a></div><ul><li><a href="/3">다른 기사 셋</a></li></ul>';
+  const {text, web} = parse(page(boxes));
+  assert.doesNotMatch(text, /다른 기사|관련기사/);
+  assert.equal(web.linkBoxes, 3);
+  const kept = '<p>관련기사 목록은 <a href="/4">자료실 누리집</a>에 있다.</p><ul><li><a href="/5">지침</a> 3쪽</li></ul>';
+  assert.match(parse(page(kept)).text, /관련기사 목록은 자료실 누리집에 있다\.\n지침 3쪽$/);
+  assert.equal(parse(page(kept)).web.linkBoxes, 0);
+  // An unclosed link around the story is not a box.
+  assert.equal(parse(newsPage(h => h + '<div itemprop="articleBody"><a href="/6">' + longBody + '</a></div>')).web.linkBoxes, 0);
+  await p.upload('document-file', '기사.html', page(boxes), /다른 글 링크 묶음 3개는 뺐습니다/);
+});
+
+test('본문이 기사로 보기에 짧으면 유료 기사이거나 잘린 페이지일 수 있다고 알린다', async t => {
+  const p = editor(t), parse = p.w.JournalWebDocument.parse;
+  const page = letters => newsPage(h => h + '<div itemprop="articleBody"><p>' + '가 '.repeat(letters) + '</p></div>');
+  assert.deepEqual([299, 300].map(letters => parse(page(letters)).web.short), [true, false]);
+  const parts = Array.from({length:4}, () => '<article>' + longBody + '</article>').join('');
+  assert.equal(parse(newsPage(h => h + '<div itemprop="articleBody">' + longBody + parts + '</div>')).web.short, true);
+  await p.upload('document-file', '기사.html', page(250), /본문이 짧습니다\. 유료 기사이거나 일부만 저장된 페이지/);
+  await p.upload('document-file', '기사.html', page(400), /본문을 불러왔습니다\. 게시 확인 필요 · 수정 확인 필요$/);
+});
+
+test('제목 아래에 적힌 날짜가 메타데이터와 다르면 날짜를 확인하게 한다', t => {
+  const {w} = editor(t);
+  const dates = (header, meta = '<meta property="article:published_time" content="2026-12-20T18:53:49+09:00">', above = '') => {
+    const {published, modified, dateUncertain} = w.JournalWebDocument.parse(meta + newsPage(h => above + '<div>' + h + header +
+      '<div itemprop="articleBody">' + longBody + '<p>조사 기준일은 2026-11-30</p></div></div>')).web;
+    return [published, modified, dateUncertain];
+  };
+  const stamp = '2026-12-20T18:53:49+09:00';
+  for (const same of ['', '<p>입력 2026.12.20 18:53</p>', '<span>입력</span> <span>2026-12-20 18:53:49</span>', '<time datetime="2026-12-20">어제</time>',
+    '<p>2026년 12월 20일(일) 오후 6:53</p>', '<p><a href="/1">2026.12.01</a></p>', '<p>행사는 2026.12.31에 끝난다</p>'])
+    assert.deepEqual(dates(same), [stamp, '', false], same);
+  assert.deepEqual(dates('', undefined, '<p>2026.12.24</p>'), [stamp, '', false]);
+  for (const other of ['<p>입력 2026.12.19 18:53</p>', '<p>등록일: 2026-12-19</p>'])
+    assert.deepEqual(dates(other), ['', '', true], other);
+  assert.deepEqual(dates('<p>2026.12.19</p>'), [stamp, '', true]);
+  assert.deepEqual(dates('<time datetime="2026-12-19T09:00:00+09:00">그제</time>'), [stamp, '', true]);
+  assert.deepEqual(dates('<p>입력 2026.12.20 18:53 수정 2026.12.21 00:02</p>'), [stamp, '', true]);
+  // Near midnight the same instant is another day in UTC.
+  assert.deepEqual(dates('<p>입력 2026.12.21 00:30</p>', '<meta property="article:published_time" content="2026-12-20T15:30:00Z">'), ['2026-12-20T15:30:00Z', '', false]);
+});
+
+test('직접 적은 자료 정보도 다른 글에서 발췌하면 확인하게 한다', async t => {
+  const enter = p => {
+    p.type('source-title', '이용자 모임 성명');
+    p.type('source-url', 'https://group.example/statement');
+    p.type('source-version', '2026-05-06 발표');
+  };
+  for (const reopen of [false, true]) {
+    let p = editor(t);
+    p.type('document-text', statement);
+    useParagraph(p, statement);
+    enter(p);
+    assert.equal(p.el('source-location-review').hidden, true);
+    if (reopen) {
+      const work = await downloadText(p, 'save-work');
+      p = editor(t);
+      p.choose('import-file', '작업.json', work);
+      await t.waitFor(() => assert.equal(p.el('source-title').value, '이용자 모임 성명'));
+    }
+    p.type('document-text', clause);
+    useParagraph(p, clause);
+    assert.equal(p.el('source-location-review').hidden, false);
+    assert.equal(saveSource(p), '· 0개');
+  }
+  // An article that quotes the whole statement is another document.
+  const p = editor(t), report = '도서관은 예산이 모자란다고 답했다.';
+  p.type('document-text', statement);
+  useParagraph(p, statement);
+  enter(p);
+  assert.equal(saveSource(p), '· 1개');
+  p.type('document-text', '자료실 운영을 두고 논란이 이어졌다.\n' + statement + '\n' + report);
+  useParagraph(p, report);
+  assert.equal(p.el('source-location-review').hidden, false);
+  assert.equal(saveSource(p), '· 1개');
+});
+
+test('같은 글이면 순서를 바꾸거나 발췌문을 고쳐도 자료 정보를 다시 확인하지 않는다', async t => {
+  const second = '제8조(대출) ① 자료는 한 번에 다섯 권까지 빌린다.', hidden = p => p.el('source-location-review').hidden;
+  // Details first, then the excerpt, then an earlier paragraph of the same text.
+  let p = editor(t);
+  p.type('document-text', second);
+  p.type('source-title', '이용 안내문');
+  useParagraph(p, second);
+  p.type('document-text', clause + '\n' + second);
+  useParagraph(p, clause);
+  assert.equal(hidden(p), true);
+  p.type('document-text', statement);
+  useParagraph(p, statement);
+  assert.equal(hidden(p), false);
+  // Everything typed by hand, and the excerpt corrected afterwards.
+  p = editor(t);
+  p.type('source-excerpt', '자료실은 밤');
+  p.type('source-title', '이용자 모임 성명');
+  p.type('source-excerpt', statement);
+  assert.equal(hidden(p), true);
+  // A title the file does not carry is reviewed until it is saved, and not again after that.
+  p = editor(t);
+  await p.upload('document-file', '법령.json', JSON.stringify(documentFile({text:clause + '\n' + second})), /본문을 불러왔습니다/);
+  useParagraph(p, clause).click();
+  p.type('source-title', '이용 안내문');
+  useParagraph(p, second);
+  assert.equal(hidden(p), false);
+  p.type('source-locator', '제8조');
+  p.el('source-location-checked').click();
+  p.el('source-save').click();
+  assert.equal(p.el('source-count').textContent, '· 1개');
+  for (const paragraph of [clause, second, clause]) {
+    useParagraph(p, paragraph);
+    assert.equal(hidden(p), true, paragraph);
+    assert.equal(p.el('source-title').value, '이용 안내문');
+  }
+});
+
+test('표기만 다른 같은 게시 시각은 어긋난 날짜로 보지 않는다', t => {
+  const {w} = editor(t);
+  const dates = (...values) => {
+    const {published, dateUncertain} = w.JournalWebDocument.parse(values.map(value => '<meta property="article:published_time" content="' + value + '">').join('') +
+      newsPage(h => h + '<div itemprop="articleBody">' + longBody + '</div>')).web;
+    return [published, dateUncertain];
+  };
+  const stamp = '2026-12-23T19:57:56+09:00';
+  for (const same of ['2026-12-23T19:57:56+0900', '2026-12-23 19:57:56', '2026-12-23T19:57', '2026-12-23', '2026-12-23T10:57:56Z'])
+    for (const values of [[stamp, same], [same, stamp]]) {
+      const [published, uncertain] = dates(...values);
+      assert.equal(uncertain, false, same);
+      assert.equal(new Date(published).getTime(), new Date(stamp).getTime(), same);
+    }
+  // A morning in Korea is the day before in UTC.
+  assert.deepEqual(dates('2026-12-23T22:00:00Z', '2026-12-24'), ['2026-12-23T22:00:00Z', false]);
+  for (const other of ['2026-12-23 19:58:56', '2026-12-23T19:57:56Z', '2026-12-22', '2026-12-23T19:57:56-0900'])
+    assert.equal(dates(stamp, other)[1], true, other);
+});
+
+test('본문 뒤 문단과 다른 기사 목록의 날짜는 게시일과 견주지 않는다', t => {
+  const {w} = editor(t);
+  const uncertain = (header, tail) => w.JournalWebDocument.parse('<meta property="article:published_time" content="2026-12-20T18:53:49+09:00">' +
+    newsPage(h => '<article>' + h + header + '<p>자료실 이용자가 늘었다.</p>' + longBody + tail + '</article>')).web.dateUncertain;
+  for (const tail of ['<p>접수 기간</p><p>2026.12.31</p>', '<ul><li><a href="/1">다른 기사 제목입니다</a> <span>2026.12.01</span></li></ul>'])
+    assert.equal(uncertain('<p>입력 2026.12.20 18:53</p>', tail), false, tail);
+  assert.equal(uncertain('<span>가상일보</span><p>입력 2026.12.19 18:53</p>', ''), true);
+});
+
+test('날짜가 붙은 다른 기사 묶음과 댓글은 본문에서 빼고 링크가 든 문장은 남긴다', t => {
+  const {w} = editor(t);
+  const parse = extra => w.JournalWebDocument.parse(newsPage(h => '<article>' + h + longBody + extra + '</article>'));
+  const links = ['지역 도서관 예산 심의 시작', '새 열람실 공사 일정 확정'];
+  const cards = '<div><h4>주요 뉴스</h4>' + links.map((text, i) => '<div><a href="/' + i + '">' + text + '</a><span>12월 2' + i + '일</span></div>').join('') + '</div>';
+  const plain = parse('').text;
+  const list = '<ul>' + links.map((text, i) => '<li><a href="/' + i + '">' + text + '</a><span>12월 2' + i + '일</span></li>').join('') + '</ul>';
+  const ranks = '<div>' + links.map((text, i) => '<dl><dt>' + (i + 1) + '</dt><dt><a href="/' + i + '">' + text + '</a></dt></dl>').join('') + '</div>';
+  for (const box of [cards, list, ranks]) {
+    assert.equal(parse(box).text, plain, box);
+    assert.equal(parse(box).web.linkBoxes, 1);
+  }
+  assert.equal(parse('<div id="comments"><p>독자가 쓴 의견입니다.</p></div>').text, plain);
+  const [first, second] = links.map((text, i) => '<a href="/' + i + '">' + text + '</a>');
+  for (const kept of ['<div>근거는 ' + first + '과 ' + second + '이다.</div>', '<ul><li>' + first + '을 알렸다.</li><li>' + second + '을 미뤘다.</li></ul>',
+    '<div><dl><dt>자료</dt><dd>' + first + '</dd><dd>' + second + '</dd></dl></div>']) {
+    const {text, web} = parse(kept);
+    assert.equal(web.linkBoxes, 0, kept);
+    for (const link of links) assert.ok(text.slice(plain.length).includes(link), kept);
+  }
+});
+
+test('긴 페이지도 문단이나 링크 묶음마다 문서 전체를 다시 훑지 않는다', t => {
+  const {w} = editor(t);
+  const {prototype} = w.Node;
+  // How often run() uses a member on the document or on the story as a whole.
+  const count = (name, kind, whole, run) => {
+    const original = Object.getOwnPropertyDescriptor(prototype, name);
+    let calls = 0;
+    Object.defineProperty(prototype, name, {...original, [kind](...args) {
+      if (this.localName === whole) calls++;
+      return original[kind].apply(this, args);
+    }});
+    try { run(); } finally { Object.defineProperty(prototype, name, original); }
+    return calls;
+  };
+  const read = extra => w.JournalWebDocument.parse(newsPage(h => '<article>' + h + longBody + extra + '</article>'));
+  assert.ok(count('compareDocumentPosition', 'value', 'h1', () => read(longBody.repeat(40))) < 50);
+  const boxes = Array.from({length:200}, (_, i) => '<div><a href="/' + i + '"><h3>다른 기사 ' + i + '</h3></a></div>').join('');
+  assert.ok(count('textContent', 'get', 'article', () => assert.equal(read(boxes).web.linkBoxes, 200)) < 50);
+});
+
+test('검색 파일 이름의 글자 방향 표시가 뒤따르는 안내를 뒤집지 않는다', async t => {
+  const p = editor(t);
+  await p.upload('document-file', '문서.json', JSON.stringify(documentFile({name:'보고서\u202Epwh.txt', notes:['표 2개는 \u2066싣지 않았습니다.']}, {title:'이용 \u202E안내'})), /본문을 불러왔습니다/);
+  assert.match(p.el('document-file-status').textContent, /^보고서pwh\.txt 본문.*표 2개는 싣지 않았습니다\.$/u);
+  useParagraph(p, clause).click();
+  assert.equal(p.el('source-title').value, '이용 안내');
 });
