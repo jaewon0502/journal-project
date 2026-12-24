@@ -85,6 +85,17 @@
   function scoreName(value) {
     return value === 'na' ? '해당 없음' : String(value) + '단계 · ' + api.severityLabels[value];
   }
+  // The same words stand on sentences and ratings, on the page and in the text files.
+  const changedLabel = '자료 변경 뒤 다시 보기';
+  function markedRowsNote(report, rating) {
+    const numbers = report.rows.flatMap((row, i) =>
+      row.sourcesChanged && [rating.rowId, rating.compareRowId].includes(row.id) ? [i + 1 + '번'] : []);
+    return numbers.length ? '평가에 인용한 ' + numbers.join(', ') + ' 문장의 판단도 자료가 바뀐 뒤 다시 보지 않았습니다.' : '';
+  }
+  function excludedText(accuracy) {
+    const noClaim = accuracy.noClaimCount;
+    return noClaim ? '제외: 의견·평가 ' + (accuracy.excluded - noClaim) + ' · 확인할 주장 없음 ' + noClaim : '의견 제외 ' + accuracy.excluded;
+  }
   function scaleList(dim) {
     const levels = text('ol', undefined, 'rub-scale');
     levels.start = 0;
@@ -140,20 +151,21 @@
     // reviewer cancels the sentence edit, so a rubric change must not erase them silently.
     const staleRatings = review.stale && saved?.ratings ? Object.keys(saved.ratings).filter(id => !Object.hasOwn(assessment?.ratings || {}, id)).length : 0;
     let discardConfirmed = false;
-    function commit(coreRowIds, ratings) {
+    function commit(coreRowIds, ratings, sourcesChanged = assessment?.sourcesChanged || []) {
       if (staleRatings && !discardConfirmed) {
         if (!root.confirm('현재 판단과 맞지 않아 제외한 이전 기사 평가 ' + staleRatings + '개가 지워집니다. 계속할까요? 취소하면 이전 평가를 보관하므로 작업 파일을 먼저 저장할 수 있습니다.')) return false;
         discardConfirmed = true;
       }
-      assessment = coreRowIds.length || Object.keys(ratings).length ? api.save(report, sources, {coreRowIds, ratings}) : null;
+      assessment = coreRowIds.length || Object.keys(ratings).length ? api.save(report, sources, {coreRowIds, ratings, sourcesChanged}) : null;
       review = api.evaluate(report, sources, assessment);
       if (typeof onChange === 'function') onChange(assessment);
       return true;
     }
-    function replaceRating(id, value) {
+    // A mark goes with its rating, so a new rating has none. `marked` gives an earlier one its mark back.
+    function replaceRating(id, value, marked = false) {
       const ratings = {...assessment?.ratings};
       if (value) ratings[id] = value; else delete ratings[id];
-      return commit(assessment?.coreRowIds || [], ratings);
+      return commit(assessment?.coreRowIds || [], ratings, [...(assessment?.sourcesChanged || []), ...(marked ? [id] : [])]);
     }
     function metric(label, numerator, denominator, value) {
       const box = text('div', undefined, 'rub-metric');
@@ -164,9 +176,9 @@
     function accuracySummary() {
       const a = review.accuracy;
       const cards = text('div', undefined, 'rub-metrics');
-      cards.append(metric('판정한 구간 중 근거가 지지한 비율', a.supported, a.adjudicated, a.accuracyPct),
-        metric('판정 대상 중 확인을 마친 비율', a.reviewed, a.total, a.coveragePct));
-      const counts = text('p', '근거 지지 ' + a.supported + ' · 원문과 근거 충돌 ' + a.contradicted + ' · 인용 속 사실 주장 충돌 ' + a.quotedConflict + ' · 미결 ' + a.unresolved + ' · 의견 제외 ' + a.excluded, 'rub-counts');
+      cards.append(metric('근거 지지율', a.supported, a.adjudicated, a.accuracyPct),
+        metric('판정 완료율', a.reviewed, a.total, a.coveragePct));
+      const counts = text('p', '근거 지지 ' + a.supported + ' · 원문과 근거 충돌 ' + a.contradicted + ' · 인용 속 사실 주장 충돌 ' + a.quotedConflict + ' · 미결 ' + a.unresolved + ' · ' + excludedText(a), 'rub-counts');
       const centralConcern = a.coreContradicted.length || a.coreQuotedConflict.length || a.coreUnresolved.length || a.coreExcluded.length || a.coreLimited.length;
       summaryBox.replaceChildren(text('h3', '사실 정확성'), cards, counts, text('p', a.summary, centralConcern ? 'callout' : 'rub-note'));
       if (openConflict && (a.coreContradicted.length || a.coreQuotedConflict.length)) {
@@ -205,7 +217,7 @@
         const bar = text('div', undefined, 'rub-unit');
         const mark = text('label');
         mark.append(check, document.createTextNode(' 핵심 주장'));
-        bar.append(text('strong', '구간 ' + record.n + ' · ' + a.label), mark);
+        bar.append(text('strong', '구간 ' + record.n + ' · ' + a.label + (record.row.sourcesChanged ? ' · ' + changedLabel : '')), mark);
         li.append(bar, text('p', record.row.text, 'verbatim'));
         if (a.scope && a.scope !== record.row.text) li.append(text('small', (a.category === 'quotedConflict' ? '원자료와 충돌한 인용 구절 · ' : '원자료로 확인한 사실 구절 · ') + a.scope, 'rub-note'));
         if (reviewAction) li.append(reviewAction(record.row, record.n));
@@ -215,13 +227,16 @@
     function biasSummary() {
       const b = review.bias;
       biasBox.replaceChildren(text('h3', '편향의 근거와 정도'), text('p', b.summary, 'rub-bias-summary'),
-        text('p', '근거로 채점 ' + b.assessed + '/' + api.dimensions.length + '개 기준 · 해당 없음 ' + b.notApplicable + ' · 미평가 ' + b.unknown, 'rub-counts'));
+        text('p', '근거로 채점 ' + b.assessed + '/' + api.dimensions.length + '개 기준 · 해당 없음 ' + b.notApplicable + ' · 미평가 ' + b.unknown +
+          (assessment?.sourcesChanged?.length ? ' · 다시 볼 평가 ' + assessment.sourcesChanged.length : ''), 'rub-counts'));
     }
     function stage(id, value) {
       const previous = assessment?.ratings?.[id] || draft.entries[id]?.previous;
       const legacyPrevious = draft.entries[id]?.legacyPrevious;
+      const marked = assessment?.sourcesChanged?.includes(id) || draft.entries[id]?.sourcesChanged;
       if (assessment?.ratings?.[id] && !replaceRating(id, null)) return false;
-      draft.entries[id] = {...copyFields(value), ...(previous ? {previous} : {}), ...(legacyPrevious ? {legacyPrevious} : {})};
+      draft.entries[id] = {...copyFields(value), ...(previous ? {previous} : {}), ...(legacyPrevious ? {legacyPrevious} : {}),
+        ...(marked ? {sourcesChanged:true} : {})};
       draft.activeId = id;
       writeDraft();
       updateDimension(id);
@@ -236,7 +251,7 @@
       const needsEvidence = id === 'standards' && /^[0-3]$/.test(entry?.level) && !entry.compareSourceQuote.trim();
       const priorPair = id === 'standards' && entry?.legacyPrevious?.compareSourceQuote;
       state.badge.textContent = needsEvidence ? '둘째 근거 필요 · 미평가' : priorPair ? '이전 근거 재확인 · 미평가' :
-        entry ? '작성 중 · 집계 제외' : r ? scoreName(r.level) : '미평가';
+        entry ? '작성 중 · 집계 제외' : r ? scoreName(r.level) + (assessment.sourcesChanged?.includes(id) ? ' · ' + changedLabel : '') : '미평가';
     }
     function showDimension(dim) {
       const section = disclosure('', 'dim-' + dim.id);
@@ -292,6 +307,10 @@
             if (link) dd.append(document.createTextNode(' '), link);
             list.append(text('dt', key), dd);
           }
+          const notes = [assessment.sourcesChanged?.includes(dim.id) &&
+            '이 평가 뒤에 자료가 추가되거나 바뀌었습니다. 이 평가에 영향을 주는지 보고, 그대로면 ‘이 판단 수정’을 눌러 다시 기록하세요.',
+            markedRowsNote(report, savedRating)].filter(Boolean);
+          if (notes.length) body.append(text('p', notes.join(' '), 'callout'));
           body.append(list);
           body.append(btn('이 판단 수정', () => {
             if (!stage(dim.id, savedRating)) return;
@@ -351,7 +370,7 @@
         save.type = 'submit';
         const cancel = btn('작성 취소', () => {
           const d = draft.entries[dim.id];
-          if (d?.previous && !replaceRating(dim.id, d.previous)) return;
+          if (d?.previous && !replaceRating(dim.id, d.previous, d.sourcesChanged)) return;
           if (d?.legacyPrevious) draft.entries[dim.id] = {...d.legacyPrevious, legacyPrevious: d.legacyPrevious};
           else delete draft.entries[dim.id];
           draft.activeId = ''; writeDraft();
@@ -442,6 +461,6 @@
       details.open = (sameContext && open.has(details.dataset.section)) || details.dataset.section === 'dim-' + draft.activeId;
     }
   }
-  root.JournalArticleRubricUI = Object.freeze({render, restoreDraft});
+  root.JournalArticleRubricUI = Object.freeze({render, restoreDraft, changedLabel, markedRowsNote, excludedText});
   showGuide();
 })(globalThis);

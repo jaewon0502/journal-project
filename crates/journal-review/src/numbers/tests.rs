@@ -900,3 +900,46 @@ fn long_prose_is_compared_in_time() {
     // It takes 0.3 s in the page. The unoptimized test is slower, and it took minutes before.
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
+
+#[test]
+fn a_change_column_has_a_direction() {
+    let table = "(단위: 억 원)\n분야 | 2026년 | 2027년 | 증감\n돌봄 | 320 | 378 | 58\n청소년 | 50 | 41 | -9";
+    expect(&[
+        ("돌봄 예산은 올해보다 58억 원 늘었다.", table, ""),
+        ("돌봄 예산은 올해보다 58억 원 줄었다.", table, "58억 원:missing"),
+        ("돌봄 예산은 올해보다 58억 원 깎였다.", table, "58억 원:missing"),
+        ("청소년 예산은 올해보다 9억 원 줄었다.", table, ""),
+        ("청소년 예산은 올해보다 9억 원 늘었다.", table, "9억 원:missing"),
+        // A table without signs: its line says so, or the two years do.
+        ("교통비는 21억 원 깎였다.", "구분 | 증감\n교통비 | 21억 원 감소", ""),
+        (
+            "교통비는 21억 원 깎였다.",
+            "구분 | 2025년 | 2026년 | 증감\n교통비 | 279억 원 | 258억 원 | 21억 원",
+            "",
+        ),
+    ]);
+    assert_eq!(how("돌봄 예산은 올해보다 58억 원 늘었다.", table), [""; 0]);
+}
+
+#[test]
+fn no_calculation_is_shown_for_a_year_that_the_excerpt_lacks() {
+    let table = "(단위: 백만원)\n구분 | 2025년 | 2026년\n돌봄 | 32,000 | 37,800";
+    let calculated = |sentence: &str| unsupported_numbers(sentence, &[table.to_owned()]).calculated.len();
+    assert_eq!(calculated("2026년 돌봄 예산은 378억 원이다."), 1);
+    assert_eq!(calculated("2030년 돌봄 예산은 378억 원이다."), 0);
+    assert_eq!(calculated("2030년 돌봄 예산은 58억 원 늘었다."), 0);
+    assert_eq!(notes("2030년 돌봄 예산은 378억 원이다.", table), "2030년:missing");
+}
+
+#[test]
+fn a_kept_excerpt_gives_the_same_answer() {
+    let first = "가동 52억 원, 나동 47억 원".to_owned();
+    let fresh = unsupported_numbers("격차는 5억 원이다.", std::slice::from_ref(&first));
+    // More excerpts than are kept.
+    for i in 0..40 {
+        let other = vec![format!("다동 {i}억 원"), first.clone()];
+        assert_eq!(notes("격차는 6억 원이다.", &first), "6억 원:missing");
+        assert!(unsupported_numbers(&format!("다동은 {i}억 원이다."), &other).unsupported.is_empty());
+    }
+    assert_eq!(json!(unsupported_numbers("격차는 5억 원이다.", &[first])), json!(fresh));
+}

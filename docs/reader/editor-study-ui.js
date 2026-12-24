@@ -1311,10 +1311,15 @@
     session.used = true;
     el('verdict').value = verdict || '';
     if (typeof m.reason === 'string') el('reason').value = m.reason;
-    const valid = Array.isArray(m.sourceIds) ? m.sourceIds.filter(id => stimulus().sources.some(s => s.id === id)) : [];
+    // On reported speech the content sources carry the verdict. The other list only shows that it was said.
+    const known = ids => Array.isArray(ids) ? ids.filter(id => stimulus().sources.some(s => s.id === id)) : [];
+    const content = m.status === 'fact' || m.status === 'mixed' ? known(m.contentSourceIds) : [];
+    const valid = content.length ? content : known(m.sourceIds);
     el('source').value = valid.length === 1 ? valid[0] : (valid.length ? '' : 'none');
     cacheAnswer();
-    el('journal-status').textContent = '저널에 판단을 기록했습니다. 아래의 최종 판정과 대표 근거를 확인해 제출하세요.';
+    const name = {partial:'일부 확인', attribution:'발언 귀속 확인', mixed:'사실과 평가 분리'}[m.status];
+    el('journal-status').textContent = verdict ? '저널에 판단을 기록했습니다. 아래의 최종 판정과 대표 근거를 확인해 제출하세요.'
+      : '저널에 ' + (name ? '‘' + name + '’ ' : '') + '판단을 기록했습니다. 아래 목록에는 같은 판정이 없습니다. 최종 판정을 직접 고르고 대표 근거를 확인해 제출하세요.';
     message('answer-status','');
   }
   function cacheAnswer() {

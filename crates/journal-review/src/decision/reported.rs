@@ -24,13 +24,16 @@ use journal_source::re;
 use std::ops::Range;
 
 const OTHER_SOURCE: &str = "원발언이 아닌 별도 자료로 내용을 확인하세요.";
+const NO_CONTENT_SOURCE: &str =
+    "‘말한 내용을 확인한 자료’에서 자료를 하나 이상 고르세요. 원발언 자료는 쓸 수 없습니다.";
 
 /// The tick that the content was checked and the content sources belong to a passage that
 /// reports speech, and only there.
 pub(super) fn require_fitting_tick(decision: &DecisionInput, speech: bool) -> Result<(), Refusal> {
     let ticked = decision.reported_fact_checked == Field::Given(true);
     if speech && !ticked {
-        return Input.refuse(OTHER_SOURCE);
+        let chosen = decision.content_source_ids.get().is_some_and(|ids| !ids.is_empty());
+        return Input.refuse(if chosen { OTHER_SOURCE } else { NO_CONTENT_SOURCE });
     }
     if !speech && (ticked || decision.content_source_ids.get().is_some_and(|ids| !ids.is_empty())) {
         return Input.refuse(
@@ -47,7 +50,7 @@ pub(super) fn reported_fact(
     speech_ids: &[String],
 ) -> Result<ReportedFact, Refusal> {
     let ids = known_ids(&decision.content_source_ids, catalog).filter(|ids| !ids.is_empty());
-    let Some(content_source_ids) = ids else { return MissingSource.refuse(OTHER_SOURCE) };
+    let Some(content_source_ids) = ids else { return MissingSource.refuse(NO_CONTENT_SOURCE) };
     require_other_evidence(&content_source_ids, speech_ids, catalog)?;
     let record_checked = decision.content_record_checked == Field::Given(true);
     if let Some(source) = find_source(&content_source_ids, catalog, Retelling::Unclear)
@@ -145,7 +148,7 @@ fn holds(text: &str, span: &Range<usize>, clause: &Range<usize>) -> Result<bool,
     if marks.test(&text[clause.start..start]) && marks.test(&text[end..clause.end]) {
         return Ok(true);
     }
-    WordRule.refuse(format!("절 전체를 선택하세요: ‘{}’", &text[clause.clone()]))
+    WordRule.refuse(format!("구절을 끝까지 옮겨 적으세요: ‘{}’", &text[clause.clone()]))
 }
 
 /// Refuse spans that do not divide reported words into a fact and a judgment. Only the speaker,

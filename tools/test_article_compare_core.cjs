@@ -409,3 +409,48 @@ test('같은 자료를 서로 다른 용도로 쓴 경우와 한쪽만 더 고�
     [{role:'source', left:[], right:['budget']}]
   ]);
 });
+
+test('전언의 사실 판정은 발언 기록과 내용 기록을 따로 견주고 혼합 판정도 같은 용도로 나눈다', () => {
+  const catalog = [sources[0], {id:'gate', title:'입장 기록', url:'https://example.org/gate', version:'확정본', locator:'2행', excerpt:'이용자는 300명'},
+    {id:'camera', title:'계수기 기록', url:'https://example.org/camera', version:'1판', locator:'3행', excerpt:'이용자 300명'}];
+  const state = (status, speech, content) => ({status, sourceIds:[speech], contentSourceIds:[content], reportedFactChecked:true,
+    ...(status === 'mixed' ? {factSpan:'이용자는 300명이었고', opinionSpan:'의회는 무책임하다'} : {})});
+  for (const [status, article] of [['fact', '시장은 이용자가 300명이었다고 말했다.'],
+    ['mixed', '시장은 “이용자는 300명이었고 의회는 무책임하다”고 말했다.']]) {
+    // The engine decides which rows offer these verdicts. Here only the roles of the sources matter.
+    const work = (speech, content) => {
+      const row = {...engine.prepare(article, catalog).rows[0], allowedStatuses:['fact', 'mixed']};
+      const receipt = engine.decide(row, {reason:speech + content, acknowledged:true, ...state(status, speech, content)}, catalog);
+      const base = snapshot({article, sources:catalog});
+      base.rows[0] = {...base.rows[0], status, receipt};
+      return base;
+    };
+    const {facts} = compare(work('doc', 'gate'), work('doc', 'camera'), 'reviewers');
+    assert.deepEqual(facts.evidenceDifferences.map(row => row.differentSources), [[{role:'content', left:['gate'], right:['camera']}]], status);
+    const swapped = compare(work('doc', 'gate'), work('gate', 'doc'), 'reviewers').facts;
+    assert.deepEqual(swapped.evidenceDifferences[0].differentSources.map(diff => diff.role), ['speech', 'content'], status);
+  }
+});
+
+test('다시 봤다고 남긴 기록은 새 판정이 아니고 자료 변경 표시는 판정 집계를 바꾸지 않는다', t => {
+  t.mock.timers.enable({apis:['Date'], now:Date.UTC(2026, 10, 24)});
+  const more = [...sources, {id:'more', title:'보도자료', url:'https://example.org/more', version:'1판', locator:'1쪽', excerpt:'버스 도입'}];
+  const receipts = engine.prepare(base, sources).rows.map((row, i) => engine.decide(row, {status:i === 3 ? 'opinion' : 'fact',
+    sourceIds:i === 3 ? [] : ['doc'], reason:'회의록을 봤다.', acknowledged:true}, sources));
+  const view = list => {
+    const report = engine.report(base, more, list);
+    return {article:base, rows:report.rows, sources:more, demo:true, sourceKey:report.rows[0].sourceKey, assessment:rubric.evaluate(report, more, null)};
+  };
+  const marked = view(receipts);
+  assert.ok(marked.rows.every(row => row.sourcesChanged));
+  t.mock.timers.tick(5000);
+  const signed = view(marked.rows.map(row => engine.signAgain(row, more)));
+  const {facts} = compare(marked, signed, 'reviewers');
+  assert.equal(facts.sharedReceipts.length, 3);
+  assert.deepEqual(facts.agreement, ratio(3, 3));
+  assert.deepEqual(facts.distinctAgreement, ratio(0, 0));
+  assert.ok(facts.rows.every(row => row.sameReceipt && !row.sameChecksum && row.marked));
+  assert.ok(compare(signed, signed, 'reviewers').facts.rows.every(row => row.sameChecksum && !row.marked));
+  const other = view(receipts.map(receipt => ({...receipt, reason:'고친 이유'})));
+  assert.equal(compare(marked, other, 'reviewers').facts.sharedReceipts.length, 0);
+});

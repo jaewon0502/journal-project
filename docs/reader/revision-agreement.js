@@ -199,7 +199,11 @@
     if (!saved.completeReturns) throw new Error('각 편집자의 원본과 수정본 네 파일에 구절 판정이나 편향 평가를 하나 이상 기록한 뒤 요약을 저장하세요.');
     const fields = {dimensions: JSON.parse(saved.scores), facts: JSON.parse(saved.facts),
       factMatches: JSON.parse(saved.factMatches), factContext: JSON.parse(saved.factContext)};
-    if (version >= 9) fields.biasEvidenceSha256 = saved.biasEvidenceSha256;
+    if (version >= 9) {
+      fields.biasEvidenceSha256 = saved.biasEvidenceSha256;
+      const marks = JSON.parse(saved.sourcesChanged);
+      if (marks.before || marks.after) fields.sourcesChanged = marks; // A record without marks keeps its old form.
+    }
     const historical = saved.historical.get(version === true ? 5 : version);
     if (historical?.length) {
       const oldPairs = new Map(historical);
@@ -237,7 +241,9 @@
       if (revised !== null) factContext.matches.push([index, revised]);
       if (facts.before[index].outcome === 'supported') factMatches.push([index, revised]);
     }
-    const result = {demo: first.key.demo, ...summarizeScores(dimensions), dimensions, facts, factMatches, factContext, missingReturns};
+    const marked = role => role.facts.rows.filter(row => row.marked).length;
+    const sourcesChanged = {before: marked(before), after: marked(after)};
+    const result = {demo: first.key.demo, ...summarizeScores(dimensions), dimensions, facts, factMatches, factContext, sourcesChanged, missingReturns};
     const scores = ({before, after}) => ({before, after});
     // Sort whole reviewer histories. Swapping files is immaterial, but exchanging
     // only one edition or one dimension between reviewers can reverse the audit.
@@ -245,7 +251,7 @@
     const biasEvidenceSha256 = engine.digestValue(['journal-bias-citations-v1', first.key.mapping.before.articleSha256,
       first.key.mapping.after.articleSha256, editors]);
     compared.set(result, {keys: [keySignature(first.key), keySignature(second.key)], biasEvidenceSha256, completeReturns: !missingReturns.length, facts: JSON.stringify(facts),
-      factMatches: JSON.stringify(factMatches), factContext: JSON.stringify(factContext), historical,
+      factMatches: JSON.stringify(factMatches), factContext: JSON.stringify(factContext), sourcesChanged: JSON.stringify(sourcesChanged), historical,
       scores: JSON.stringify(dimensions.map(d => ({id: d.id, first: scores(d.first), second: scores(d.second)})))});
     return result;
   }

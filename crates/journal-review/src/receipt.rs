@@ -21,7 +21,8 @@ pub(crate) const PROTOCOL: &str = "journal-review/1";
 const SOURCE_LIST_NOTE: &str = "자료가 추가되거나 바뀌었습니다. 이 판단에 영향을 주는지 다시 보세요.";
 
 /// The note of a verdict that today's rules refuse.
-const RULES_NOTE: &str = "판정 기준이 바뀌었습니다. 이전 판단을 확인하고 다시 기록하세요.";
+const RULES_NOTE: &str =
+    "판정 기준이 바뀌어 전에 고른 판단을 그대로 기록할 수 없습니다. 이전 판단을 확인하고 다시 기록하세요.";
 
 /// What a note adds when the verdict comes back as a draft and the source list changed, too.
 const LIST_CHANGED_TOO: &str = " 자료 목록도 달라졌습니다. 추가·변경된 자료를 확인하세요.";

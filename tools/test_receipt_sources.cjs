@@ -158,7 +158,7 @@ test('바뀐 문장 규칙이 거절하는 이전 판단은 새 확인을 위한
   const old = decide({...row, allowedStatuses: ['opinion']}, {...fact, status: 'opinion', reason: '평가로 보았다.'}, [roll]);
   const [open] = report(count, [roll], [old]).rows;
   assert.deepEqual([open.status, open.receipt, open.priorDecision], ['pending', null, old]);
-  assert.equal(open.reviewNote, '판정 기준이 바뀌었습니다. 이전 판단을 확인하고 다시 기록하세요.');
+  assert.equal(open.reviewNote, '판정 기준이 바뀌어 전에 고른 판단을 그대로 기록할 수 없습니다. 이전 판단을 확인하고 다시 기록하세요.');
   // The note also tells that the list of sources changed.
   const [more] = report(count, [roll, plan], [old]).rows;
   assert.deepEqual([more.status, more.priorDecision], ['pending', old]);
@@ -174,8 +174,10 @@ test('발언 속 사실은 다른 자료로 확인했다는 표시와 그 자료
   const input = {status: 'fact', sourceIds: ['minutes'], contentSourceIds: ['roll'], reportedFactChecked: true, reason: '명부와 같다.', acknowledged: true};
   const receipt = decide(row, input, catalog);
   assert.deepEqual([receipt.status, receipt.contentSourceIds, receipt.reportedFactChecked], ['fact', ['roll'], true]);
-  for (const change of [{reportedFactChecked: false}, {reportedFactChecked: undefined}, {contentSourceIds: []}, {contentSourceIds: ['news']}]) {
-    assert.throws(() => decide(row, {...input, ...change}, catalog), /원발언이 아닌 별도 자료로 내용을 확인하세요/, JSON.stringify(change));
+  const other = /원발언이 아닌 별도 자료로 내용을 확인하세요/, none = /‘말한 내용을 확인한 자료’에서 자료를 하나 이상 고르세요/;
+  for (const [change, refusal] of [[{reportedFactChecked: false}, other], [{reportedFactChecked: undefined}, other], [{contentSourceIds: ['news']}, other],
+    [{contentSourceIds: []}, none], [{contentSourceIds: [], reportedFactChecked: false}, none]]) {
+    assert.throws(() => decide(row, {...input, ...change}, catalog), refusal, JSON.stringify(change));
   }
   // Taking the other source away is a change of the verdict.
   const record = {factSpan: '', opinionSpan: '', ...receipt};

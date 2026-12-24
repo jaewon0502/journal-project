@@ -28,6 +28,15 @@ use std::collections::HashMap;
 /// The format of a work file.
 pub const SCHEMA: &str = "journal-local-factcheck-v1";
 
+/// A saved edit and the place that it was written for.
+#[derive(Clone, Debug)]
+struct RowDraft {
+    row_id: String,
+    /// Absent in older files.
+    article_binding: Value,
+    draft: DecisionDraft,
+}
+
 /// A work file whose layout was checked. Its sources and receipts were not.
 #[derive(Clone, Debug)]
 pub struct WorkFile {
@@ -36,7 +45,7 @@ pub struct WorkFile {
     pub demo: bool,
     sources: Value,
     receipts: Vec<SavedReceipt>,
-    row_drafts: Vec<(String, DecisionDraft)>,
+    row_drafts: Vec<RowDraft>,
     source_draft: SourceDraft,
     fields: SourceInput,
     assessment: Value,
@@ -59,7 +68,11 @@ impl WorkFile {
         let text = |key: &str| work[key].as_str().map(str::to_owned);
         let row_drafts = work["rowDrafts"].as_array()?.iter().map(|entry| {
             let draft: DecisionDraft = loose::read(&entry["data"]);
-            Some((entry["rowId"].as_str()?.to_owned(), Some(draft).filter(DecisionDraft::is_valid)?))
+            Some(RowDraft {
+                row_id: entry["rowId"].as_str()?.to_owned(),
+                article_binding: entry["articleBinding"].clone(),
+                draft: Some(draft).filter(DecisionDraft::is_valid)?,
+            })
         });
         let source_draft: SourceDraft = loose::read(&work["sourceDraft"]);
         let fields = SourceInput::read(&source_draft.fields);
@@ -86,6 +99,21 @@ impl WorkFile {
             assessment: work["articleAssessment"].clone(),
             assessment_draft: work["articleAssessmentDraft"].clone(),
         })
+    }
+
+    /// The edits by row, without those of another sentence. A row id is a place in the article,
+    /// so after another cut the same id can be another sentence.
+    fn drafts(&self, catalog: &Catalog) -> HashMap<String, DecisionDraft> {
+        let mut drafts = self.row_drafts.clone();
+        if drafts.iter().any(|saved| !saved.article_binding.is_null()) {
+            let rows = prepare(&self.article, catalog, &[]).rows;
+            let binding: HashMap<_, _> = rows.iter().map(|row| (&row.id, &row.article_binding)).collect();
+            drafts.retain(|saved| {
+                saved.article_binding.is_null()
+                    || binding.get(&saved.row_id).is_some_and(|now| saved.article_binding == **now)
+            });
+        }
+        drafts.into_iter().map(|saved| (saved.row_id, saved.draft)).collect()
     }
 }
 
@@ -177,8 +205,7 @@ pub fn read(work: &Value) -> Result<Snapshot> {
         );
     }
     let catalog = Catalog::read(&work.sources)?;
-    let drafts: HashMap<_, _> = work.row_drafts.iter().cloned().collect();
-    let report = active_report(&work.article, &catalog, &work.receipts, &drafts);
+    let report = active_report(&work.article, &catalog, &work.receipts, &work.drafts(&catalog));
     if report.rows.is_empty() {
         return refuse("비교할 기사 구간이 없습니다.");
     }
@@ -306,6 +333,19 @@ mod tests {
             (snapshot.rows[0].draft_pending, &snapshot.rows[0].draft_record),
             (Some(true), &Some(None))
         );
+    }
+
+    #[test]
+    fn an_edit_of_another_sentence_hides_nothing() {
+        let data =
+            json!({"status": "fact", "reason": "", "sourceIds": [], "factSpan": "", "opinionSpan": ""});
+        let mut work = work();
+        let own = read(&work).unwrap_or_else(|error| panic!("{error}")).rows[0].article_binding.clone();
+        for (binding, pending) in [(json!(own), true), (json!("another cut"), false), (json!(7), false)] {
+            work["rowDrafts"] = json!([{"rowId": "unit-0", "articleBinding": binding, "data": data}]);
+            let snapshot = read(&work).unwrap_or_else(|error| panic!("{error}"));
+            assert_eq!(snapshot.rows[0].draft_pending, Some(pending), "{binding}");
+        }
     }
 
     #[test]

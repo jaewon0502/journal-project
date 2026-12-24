@@ -351,7 +351,7 @@
             item.append(coreContextLink(article, sources.get(article.before.articleSha256)));
             list.append(item);
           }
-          context.append(list, element('p', '발언 사실만 확인한 인용이나 의견도 포함됩니다. 표현이나 앞뒤 문장이 달라져도 대응이 끊길 수 있으므로 두 판본을 직접 대조하세요.', 'note'));
+          context.append(list, element('p', '발언 사실만 확인한 인용, 의견, 확인할 주장이 없는 구절도 포함됩니다. 표현이나 앞뒤 문장이 달라져도 대응이 끊길 수 있으므로 두 판본을 직접 대조하세요.', 'note'));
         }
         panel.append(context);
       }
@@ -360,6 +360,22 @@
     if (audit.missingImprovedArticles) panel.append(element('p', '이전 형식으로 저장한 개선 기사 ' + audit.missingImprovedArticles +
       '건은 이 집계에서 빠졌습니다. 원래 작업 파일 4개와 대응표 2개를 다시 열어 요약을 저장하면 포함됩니다.', 'note'));
     return panel;
+  }
+  function markCounts({before, after}) {
+    return [['원본', before], ['수정본', after]].filter(([, count]) => count).map(([name, count]) => name + ' ' + count + '개').join(' · ');
+  }
+  function markedArticles(report, sources) {
+    const marked = report.articles.filter(({sourcesChanged:marks}) => marks.before + marks.after);
+    if (!marked.length) return '';
+    const part = element('section');
+    part.id = 'series-source-marks';
+    const list = element('ul');
+    for (const article of marked) {
+      list.append(element('li', sources.get(article.before.articleSha256).name + ' · ' + markCounts(article.sourcesChanged)));
+    }
+    part.append(element('h4', '자료 변경 뒤 다시 볼 구절'), list, element('p',
+      '한 명 이상이 판단을 기록한 뒤 원자료를 더하거나 고치거나 뺀 구절입니다. 판정은 위 집계에 그대로 들어 있습니다. 어느 구절인지는 그 기사의 작업 파일 4개와 대응표 2개를 ‘기사 평가 비교’에서 열어 확인하세요.', 'note'));
+    return part;
   }
   function factPanel(report, sources, builtIn) {
     const panel = element('section', null, 'panel');
@@ -401,7 +417,7 @@
     if (panel.querySelector('.review-evidence')) panel.append(element('p', builtIn
       ? '연습 기사 링크를 누르면 발언록과 조사표를 새 탭에서 볼 수 있습니다.'
       : '기사 링크를 누른 뒤 그 기사의 작업 파일 4개와 대응표 2개를 여세요. 저장한 진행자용 대조 기록이 있으면 그 파일 하나로 이어서 볼 수 있습니다.', 'note'));
-    panel.append(window.JournalRevisionFactsView(facts.before, facts.after));
+    panel.append(window.JournalRevisionFactsView(facts.before, facts.after), markedArticles(report, sources));
     return panel;
   }
 
@@ -535,6 +551,8 @@
         item.append(element('p', '두 편집자의 구절 전체 지지율 ' + rateText(original.support) + ' → ' + rateText(revised.support)),
           element('p', '수정본 공동 판정 범위 ' + rateText(revised.coverage) + ' · 한 명 이상 충돌 표시 ' + revised.flagged + '개 구절'),
           element('p', '사실 확인 대상 ' + original.coverage.denominator + '개 → ' + revised.coverage.denominator + '개'));
+        const marks = markCounts(article.sourcesChanged);
+        if (marks) item.append(element('p', '자료 변경 뒤 다시 볼 구절 · ' + marks));
         if (article.matchVersion < 8 && article.factTrace) item.append(element('p',
           '이전 기준으로 저장한 구절 대응입니다. 수치의 조사 대상이나 단위가 유지됐는지 원래 작업 파일로 다시 확인할 수 있습니다.', 'note'));
         if (article.factAudit) item.append(auditCounts(article.factAudit));

@@ -28,6 +28,7 @@ use parse::{Amount, Figure, Label, Reading, Sign};
 use serde::Serialize;
 use source::{Place, Source};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::OnceLock;
 use terms::{Term, Vocabulary, distinct, terms};
 use units::Unit;
@@ -89,6 +90,7 @@ pub fn unsupported_numbers(sentence: &str, excerpts: &[String]) -> NumberCheck {
     let figures = parse::read(&text);
     let page = Comparison::new(&text, &figures, &sources);
     let mut check = NumberCheck::default();
+    let mut other_year = false;
     let mut last_date: Option<usize> = None;
     for (i, figure) in figures.iter().enumerate() {
         let range = &figure.range;
@@ -116,8 +118,13 @@ pub fn unsupported_numbers(sentence: &str, excerpts: &[String]) -> NumberCheck {
                     _ => check.unsupported.push(Unsupported { start, end, text: words(start, end), reason }),
                 }
                 last_date = figure.date().map(|_| range.end);
+                other_year |= figure.date().is_some_and(|(_, part)| part == Part::Year);
             }
         }
+    }
+    // The excerpts tell of other years, so a calculation with their values explains nothing.
+    if other_year {
+        check.calculated.clear();
     }
     check
 }
@@ -141,7 +148,7 @@ struct Comparison<'a> {
     vocabulary: Vocabulary,
     /// All names of the sentence.
     all: u128,
-    sources: &'a [Source],
+    sources: &'a [Rc<Source>],
     terms: Vec<Term<'a>>,
     dates: Vec<Date>,
     /// Whether an excerpt says 올해 or 지난달.
@@ -151,7 +158,7 @@ struct Comparison<'a> {
 }
 
 impl<'a> Comparison<'a> {
-    fn new(text: &'a str, figures: &'a [Figure], sources: &'a [Source]) -> Self {
+    fn new(text: &'a str, figures: &'a [Figure], sources: &'a [Rc<Source>]) -> Self {
         let places = source::places(text, figures);
         let nouns = figures.iter().filter_map(|figure| {
             let tail = &text[figure.range.end..];
@@ -250,6 +257,9 @@ impl<'a> Comparison<'a> {
                     hits.push(term);
                     let sign = if kind == Match::Same { "=" } else { "≒" };
                     let converted = kind == Match::Rounded || value.size != amount.size;
+                    // 320 in a table of 억 원 reads as the same words.
+                    let same = term.text().replace(' ', "") == amount.text.replace(' ', "");
+                    let converted = converted && !same;
                     let how = converted.then(|| format!("{} {sign} {}", term.text(), amount.text));
                     // An equal value needs no explanation.
                     shown = Some(shown.map_or(how.clone(), |shown: Option<String>| shown.and(how)));
@@ -333,6 +343,15 @@ impl<'a> Comparison<'a> {
             (Sign::Minus, Sign::None | Sign::Plus) => !falls(),
             (Sign::Plus, Sign::Minus) => true,
             (Sign::None, Sign::Minus) => cue == Cue::Change(Some(true)),
+            // 58 in the column 증감 is a rise, unless its line says otherwise.
+            (Sign::None, Sign::None | Sign::Plus)
+                if term.place.table.is_some()
+                    && term.place.names.iter().any(|name| re!(r"^(?:증감|변화)(?!폭)").test(name)) =>
+            {
+                let (start, end) = (text[..term.start].rfind('\n'), text[term.end..].find('\n'));
+                let line = &text[start.map_or(0, |at| at + 1)..end.map_or(text.len(), |at| term.end + at)];
+                cue == Cue::Change(Some(false)) && !re!(r"감소|감액|감축|삭감|축소|줄|△|▲|▼|▽").test(line)
+            }
             (Sign::None, Sign::None) if matches!(amount.unit, Unit::Percent | Unit::Point) => {
                 let Cue::Change(Some(up)) = cue else { return false };
                 let line = text[..term.start].rfind('\n').map_or(0, |at| at + 1);
@@ -399,8 +418,11 @@ impl<'a> Comparison<'a> {
         let one = amount.text.starts_with('한')
             || amount.value == 1.0 && amount.unit.counts() && re!(r"^(?:당|에|마다)").test(tail);
         let time = matches!(amount.unit, Unit::Months | Unit::Minutes);
-        let clocks =
-            self.sources.iter().flat_map(Source::readings).filter(|r| matches!(r, Reading::Clock(..)));
+        let clocks = self
+            .sources
+            .iter()
+            .flat_map(|source| source.readings())
+            .filter(|r| matches!(r, Reading::Clock(..)));
         let known = self.dates.len() > 1 || amount.size < 1440.0 && clocks.take(2).count() > 1;
         let since = time && !known && re!(r"^\s?(?:전|만에|만의|새|사이|뒤|후)").test(tail);
         let since = since
@@ -455,7 +477,7 @@ impl<'a> Comparison<'a> {
     }
 
     fn clock(&self, minutes: u32, certain: bool) -> Answer {
-        let mut clocks = self.sources.iter().flat_map(Source::readings);
+        let mut clocks = self.sources.iter().flat_map(|source| source.readings());
         let held = clocks.any(|reading| match reading {
             Reading::Clock(other, sure) if certain && *sure => minutes == *other,
             Reading::Clock(other, _) => minutes % 720 == other % 720,
@@ -466,7 +488,8 @@ impl<'a> Comparison<'a> {
 
     /// Whether the excerpts hold a label. `None` when they have none of its kind.
     fn label(&self, label: &Label) -> Option<bool> {
-        let same = self.sources.iter().flat_map(Source::labels).filter(|other| other.kind == label.kind);
+        let same =
+            self.sources.iter().flat_map(|source| source.labels()).filter(|other| other.kind == label.kind);
         let same = same.map(|other| other.number == label.number);
         // A driver of 67 is in the 60대.
         let group = label.number.parse::<f64>().ok().filter(|_| label.kind == "연령대");
@@ -481,7 +504,7 @@ impl<'a> Comparison<'a> {
         let is = |label: &Label| {
             Some(label.kind.as_str()) == found.get(2) && Some(label.number.as_str()) == found.get(1)
         };
-        self.sources.iter().flat_map(Source::labels).any(is)
+        self.sources.iter().flat_map(|source| source.labels()).any(is)
     }
 }
 
@@ -495,7 +518,7 @@ fn beside_others<'t>(names: u128, hits: &[&Term], others: impl Iterator<Item = &
 }
 
 /// The dates of all excerpts, each once. A long table repeats its dates.
-fn unique_dates(sources: &[Source]) -> Vec<Date> {
+fn unique_dates(sources: &[Rc<Source>]) -> Vec<Date> {
     let mut seen = BTreeSet::new();
     let dates = sources.iter().flat_map(|source| source.dates.iter().copied());
     dates.filter(|date| seen.insert(date.key())).collect()

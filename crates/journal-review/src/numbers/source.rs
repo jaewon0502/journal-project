@@ -6,7 +6,10 @@ use super::parse::{Amount, Figure, Label, Reading, fold, lines, number_at, read,
 use super::units::Unit;
 use journal_source::js::{after, trim};
 use journal_source::re;
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 pub(super) struct Source {
@@ -39,29 +42,52 @@ pub(super) struct Place {
     pub part: bool,
 }
 
-/// Read every excerpt. A number that a line break cuts, 1,⏎234명, is read whole, and its lines
-/// are read again as they stand.
-pub(super) fn read_all(excerpts: &[String]) -> Vec<Source> {
-    let cut = re!(r"\d,(?:\n(?=\d{3}(?!\d))|\d\n(?=\d{2}(?!\d))|\d{2}\n(?=\d(?!\d)))");
+/// How many excerpts, and how many bytes of them, stay read.
+const KEPT: usize = 16;
+const KEPT_BYTES: usize = 1 << 20;
+
+/// Read every excerpt. The sentences of an article share their sources, and nearly all of the time
+/// goes into reading them, so the last ones are kept.
+pub(super) fn read_all(excerpts: &[String]) -> Vec<Rc<Source>> {
+    type Kept = VecDeque<(String, Vec<Rc<Source>>)>;
+    thread_local!(static LAST: RefCell<Kept> = const { RefCell::new(VecDeque::new()) });
+    let mut last = LAST.take();
     let mut sources = vec![];
     for excerpt in excerpts.iter().filter(|excerpt| !excerpt.trim().is_empty()) {
-        let text = fold(excerpt);
-        let breaks: Vec<usize> = cut.match_all(&text).iter().map(|found| found.end() - 1).collect();
-        let mut whole = String::with_capacity(text.len());
-        let (mut from, mut again) = (0, String::new());
-        for at in breaks {
-            whole.push_str(&text[from..at]);
-            from = at + 1;
-            let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
-            let end = text[from..].find('\n').map_or(text.len(), |n| from + n);
-            again.push_str(&text[start..end]);
-            again.push('\n');
+        let known = last.iter().position(|(text, _)| text == excerpt).and_then(|at| last.remove(at));
+        let known = known.unwrap_or_else(|| (excerpt.clone(), read_one(excerpt)));
+        sources.extend(known.1.iter().cloned());
+        last.push_front(known);
+        let bytes = |last: &Kept| last.iter().map(|(text, _)| text.len()).sum::<usize>();
+        while last.len() > KEPT || last.len() > 1 && bytes(&last) > KEPT_BYTES {
+            last.pop_back();
         }
-        whole.push_str(&text[from..]);
-        sources.push(Source::read(whole, false));
-        if !again.is_empty() {
-            sources.push(Source::read(again, true));
-        }
+    }
+    LAST.set(last);
+    sources
+}
+
+/// A number that a line break cuts, 1,⏎234명, is read whole, and its lines are read again as they
+/// stand.
+fn read_one(excerpt: &str) -> Vec<Rc<Source>> {
+    let cut = re!(r"\d,(?:\n(?=\d{3}(?!\d))|\d\n(?=\d{2}(?!\d))|\d{2}\n(?=\d(?!\d)))");
+    let mut sources = vec![];
+    let text = fold(excerpt);
+    let breaks: Vec<usize> = cut.match_all(&text).iter().map(|found| found.end() - 1).collect();
+    let mut whole = String::with_capacity(text.len());
+    let (mut from, mut again) = (0, String::new());
+    for at in breaks {
+        whole.push_str(&text[from..at]);
+        from = at + 1;
+        let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+        let end = text[from..].find('\n').map_or(text.len(), |n| from + n);
+        again.push_str(&text[start..end]);
+        again.push('\n');
+    }
+    whole.push_str(&text[from..]);
+    sources.push(Rc::new(Source::read(whole, false)));
+    if !again.is_empty() {
+        sources.push(Rc::new(Source::read(again, true)));
     }
     sources
 }
@@ -450,7 +476,7 @@ mod tests {
         let names = source.places.iter().enumerate();
         names.filter_map(|(i, place)| Some((amount(i)?, place.names.join(" ")))).collect()
     }
-    fn one(text: &str) -> Source {
+    fn one(text: &str) -> Rc<Source> {
         read_all(&[text.to_owned()]).remove(0)
     }
     fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {

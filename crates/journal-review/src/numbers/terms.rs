@@ -6,6 +6,7 @@ use super::source::{Place, Source, counts, same_name};
 use journal_source::re;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 /// The names of a sentence. A set of them is a number with a bit for each.
 pub(super) struct Vocabulary {
@@ -67,7 +68,7 @@ pub(super) struct Term<'s> {
     pub start: usize,
 }
 
-pub(super) fn terms<'s>(sources: &'s [Source], vocabulary: &Vocabulary) -> Vec<Term<'s>> {
+pub(super) fn terms<'s>(sources: &'s [Rc<Source>], vocabulary: &Vocabulary) -> Vec<Term<'s>> {
     let mut known: HashMap<&str, (u128, bool)> = HashMap::new();
     let mut look = |name: &'s str| {
         let total = re!(r"^(?:총|합계|소계|누계|전체|재적|재석|정원)|합계$");
@@ -153,7 +154,7 @@ impl<'t> Series<'t> {
         self.when.date[0]
     }
     /// The order in time, if the names or the words between the two say it.
-    pub fn compare(&self, other: &Self, sources: &[Source]) -> Option<Ordering> {
+    pub fn compare(&self, other: &Self, sources: &[Rc<Source>]) -> Option<Ordering> {
         let order = self.when.compare(&other.when);
         if order.is_some() {
             return order;

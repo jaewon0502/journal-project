@@ -15,6 +15,7 @@ use journal_source::js::{Re, after, unique};
 use journal_source::re;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::rc::Rc;
 
 /// Among this many amounts a pair needs no names.
 const FEW: usize = 6;
@@ -142,7 +143,7 @@ pub(super) struct Goal<'a> {
     pub route: Option<(u128, u128)>,
     /// The places of the two amounts before the figure.
     pub last_two: Option<(u128, u128)>,
-    pub sources: &'a [Source],
+    pub sources: &'a [Rc<Source>],
     pub terms: &'a [Term<'a>],
 }
 
@@ -767,7 +768,7 @@ impl<'a> Goal<'a> {
         // 4인 가구 100만 원 are 25만 원 for each of them.
         let household = |label: &Label| label.kind.starts_with("인가").then(|| label.number.parse().ok())?;
         let households: Vec<f64> =
-            self.sources.iter().flat_map(Source::labels).filter_map(household).collect();
+            self.sources.iter().flat_map(|source| source.labels()).filter_map(household).collect();
         let rate = re!(r"당|씩|각|매[월년달주일]|월\s?\d");
         let rate: Vec<bool> = self.sources.iter().map(|source| rate.test(&source.text)).collect();
         let mut fits = Fits::default();
