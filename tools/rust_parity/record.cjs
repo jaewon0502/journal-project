@@ -1,35 +1,49 @@
 // Preload with NODE_OPTIONS to record every call the existing tests make to the
-// source readers. The recorded answers are the expected output of the Rust port.
+// ported modules. The tests run on the JavaScript originals in reference/, which
+// also call each other. oracle.cjs and the Rust port then answer the same calls.
 'use strict';
 const fs = require('node:fs'), path = require('node:path'), Module = require('node:module');
-const {encode, modules} = require('./codec.cjs');
+const {encode, modules, fileOf} = require('./codec.cjs');
 const out = process.env.PARITY_OUT;
 if (out) {
-  const names = new Map(modules.map(name => [`evidence-${name}.js`, name])), wrapped = new Map(), seen = new Set();
+  const names = new Map(modules.map(name => [fileOf(name), name])), wrapped = new Map(), seen = new Set();
   const file = path.join(out, `${process.pid}.jsonl`);
-  const load = Module._load;
-  const wrap = (name, fn, label) => function (...args) {
-    const input = args.map(encode);
-    let result, error;
-    try { result = fn.apply(this, args); } catch (caught) { error = caught; }
-    const chained = typeof result === 'function';
-    const call = {module: name, fn: label, args: input, ...(error ? {throws: String(error.message)} : {result: encode(result)})};
+  const {_load: load} = Module, {readFileSync: read} = fs;
+  const write = call => {
     const line = JSON.stringify(call);
     if (!seen.has(line)) { seen.add(line); fs.appendFileSync(file, line + '\n'); }
-    if (error) throw error;
+  };
+  const wrap = (name, fn, label) => function (...args) {
+    const input = args.map(encode);
+    // A passage filter cannot be replayed. The search that builds it is recorded too.
+    if (!args.some(arg => typeof arg?.passageFilter === 'function')) write({module: name, fn: label, args: input});
+    const result = fn.apply(this, args);
     // registeredAmountQuestion and registeredRateQuestion return a comparison.
-    return !chained ? result : function (...later) {
-      const answer = result(...later);
-      const next = JSON.stringify({module: name, fn: label + '()', args: [input, later.map(encode)], result: encode(answer)});
-      if (!seen.has(next)) { seen.add(next); fs.appendFileSync(file, next + '\n'); }
-      return answer;
+    return typeof result !== 'function' ? result : function (...later) {
+      write({module: name, fn: label + '()', args: [input, later.map(encode)]});
+      return result(...later);
     };
   };
+  const wrapApi = (name, api) => Object.fromEntries(Object.entries(api).map(([key, value]) =>
+    [key, typeof value === 'function' ? wrap(name, value, key) : value]));
+  const reference = path.join(__dirname, 'reference'), reader = path.join(__dirname, '../../docs/reader');
+  const nameOf = (filename, ...folders) => folders.includes(path.dirname(filename)) && names.get(path.basename(filename));
   Module._load = function (request, parent, isMain) {
-    const api = load.call(this, request, parent, isMain), name = names.get(path.basename(request));
-    if (!name || !/docs[\\/]reader$/.test(path.dirname(Module._resolveFilename(request, parent)))) return api;
-    if (!wrapped.has(name)) wrapped.set(name, Object.fromEntries(Object.entries(api).map(([key, value]) =>
-      [key, typeof value === 'function' ? wrap(name, value, key) : value])));
+    const name = names.has(path.basename(request)) && nameOf(Module._resolveFilename(request, parent), reader, reference);
+    const api = load.call(this, name ? path.join(reference, fileOf(name)) : request, parent, isMain);
+    // Test pages run in their own global scope and find the recorder there.
+    if (request === 'jsdom') return {...api, JSDOM: class extends api.JSDOM {
+      constructor(...args) { super(...args); this.window.parityRecord = wrapApi; }
+    }};
+    if (!name) return api;
+    if (!wrapped.has(name)) wrapped.set(name, wrapApi(name, api));
     return wrapped.get(name);
+  };
+  // Test pages evaluate the module files, which then register their API on the window.
+  fs.readFileSync = function (filename, ...options) {
+    const name = typeof filename === 'string' && nameOf(path.resolve(filename), reader);
+    const text = read.call(this, name ? path.join(reference, fileOf(name)) : filename, ...options);
+    return !name || typeof text !== 'string' ? text : text.replace(/else (root\.\w+) = api;/u,
+      `else $1 = root.parityRecord ? root.parityRecord('${name}', api) : api;`);
   };
 }

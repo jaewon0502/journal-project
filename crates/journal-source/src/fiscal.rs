@@ -1,13 +1,13 @@
-//! Port of `docs/reader/evidence-fiscal.js`.
+//! Port of `tools/rust_parity/reference/evidence-fiscal.js`.
 //!
 //! A stage is a search constraint. It says nothing about whether an amount is correct.
 
 use crate::js::{Caps, Re, before, nfkc, trim, unique};
 use crate::re;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The step of the budget process, or the measure, that an amount belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Stage {
     Request,

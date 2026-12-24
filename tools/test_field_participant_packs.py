@@ -81,7 +81,7 @@ class FieldKits(unittest.TestCase):
                     self.assertEqual(method == 'journal', 'factcheck.html' in z.namelist())
                     page = z.read('field-review.html').decode()
                     self.assertEqual(method == 'journal', 'id="field-evidence"' in page)
-                    for asset in ('field-citation.js', 'field-evidence.js', 'factcheck-engine.js'):
+                    for asset in ('field-citation.js', 'field-evidence.js', 'factcheck-engine.js', 'journal-core.js'):
                         self.assertEqual(method == 'journal', asset in z.namelist())
                     self.assertEqual(json.loads(EmbeddedCase(page).payload), blind)
                     self.assertIn(f'data-case-id="{key["caseId"]}"', page)

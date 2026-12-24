@@ -4,7 +4,7 @@
 //! A few patterns that only test for a match are shorter than the originals, which
 //! take quadratic time on a long run of digits or spaces.
 
-use crate::js::{Caps, Re, escape, is_space, length, nfkc, trim, unique};
+use crate::js::{Caps, Re, decimal_step, escape, is_space, length, nfkc, trim, unique};
 use crate::period::{Passage, requested_period};
 use crate::re;
 use crate::source::lines;
@@ -33,7 +33,7 @@ pub struct YearRow {
 }
 
 /// A value and the metric printed over it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeadedCell {
     pub heading: String,
     pub column: usize,
@@ -103,7 +103,7 @@ pub struct YearMatrix {
 }
 
 /// The one cell of a year matrix that a query asks for.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatrixCell {
     pub header_paragraph: usize,
@@ -116,7 +116,7 @@ pub struct MatrixCell {
 }
 
 /// The one row of a year matrix that a query names.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatrixRowMatch {
     pub header_paragraph: usize,
@@ -229,10 +229,10 @@ impl<'t> Row<'t> {
         // missing internal cell, extra change column or numeric row label.
         let first = self.cells.iter().position(|cell| accepts(cell))?;
         let (labels, values) = self.cells.split_at(first);
-        let labelled = !labels.is_empty() && labels.iter().all(|cell| has_letter(cell));
-        let valued = values.len() >= 2 && values.iter().all(|cell| accepts(cell));
+        let has_labels = !labels.is_empty() && labels.iter().all(|cell| has_letter(cell));
+        let has_values = values.len() >= 2 && values.iter().all(|cell| accepts(cell));
         let only_years = values.iter().all(|cell| printed_year(cell).is_some());
-        (labelled && valued && !only_years).then_some(values)
+        (has_labels && has_values && !only_years).then_some(values)
     }
 }
 
@@ -1056,8 +1056,7 @@ struct Decimal {
 
 fn decimal(text: &str) -> Option<Decimal> {
     let places = text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
-    let error = 0.5 * 10f64.powi(-i32::try_from(places).ok()?);
-    Some(Decimal { value: text.replace('−', "-").parse().ok()?, error })
+    Some(Decimal { value: text.replace('−', "-").parse().ok()?, error: 0.5 * decimal_step(places) })
 }
 
 /// How two levels and the change printed next to the later one relate.

@@ -1,13 +1,13 @@
-//! Port of `docs/reader/evidence-fiscal-table.js`.
+//! Port of `tools/rust_parity/reference/evidence-fiscal-table.js`.
 //!
 //! Locates a printed fiscal table cell using the named row, year, measure and
 //! original unit.
 
 use crate::fiscal::{self, Stage};
-use crate::js::{Caps, Re, escape, is_space, length, nfkc, trim};
+use crate::js::{Caps, Re, compact, escape, is_space, length, nfkc, trim};
 use crate::re;
 use crate::source::{Row, lines};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
@@ -47,7 +47,7 @@ pub enum Finding {
 }
 
 /// Where a cell is printed and what its headings say.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CellPosition {
     pub heading: String,
@@ -64,7 +64,7 @@ pub struct CellPosition {
 }
 
 /// A cell with its printed unit.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FiscalCell {
     #[serde(flatten)]
@@ -75,7 +75,7 @@ pub struct FiscalCell {
 }
 
 /// The claimed and printed amounts in whole won, as decimal digits.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AmountComparison {
     pub claim_text: String,
@@ -176,11 +176,6 @@ impl From<Gap> for Lookup<'_> {
 }
 
 // ---- Shared vocabulary ----
-
-/// NFKC text without white space.
-fn compact(text: &str) -> String {
-    nfkc(text).replace(is_space, "")
-}
 
 fn is_currency(compacted: &str) -> bool {
     re!(format!("^{SCALE}?원$")).test(compacted)
@@ -545,13 +540,18 @@ impl RowQuestion {
         self.stage
     }
 
+    /// The normalized question.
+    pub fn text(&self) -> &str {
+        &self.question.text
+    }
+
     /// Whether the printed row label is the whole subject of the question.
     pub fn matches(&self, label: &str, project_column: bool) -> bool {
         self.matching_label(label, project_column).is_some()
     }
 
     /// Where the normalized question names the row.
-    fn matching_label(&self, label: &str, project_column: bool) -> Option<Range<usize>> {
+    pub fn matching_label(&self, label: &str, project_column: bool) -> Option<Range<usize>> {
         if !re!(r"\p{L}").test(label) {
             return None;
         }
