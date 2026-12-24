@@ -130,6 +130,18 @@ impl Term<'_> {
     pub fn text(&self) -> String {
         if self.amount.value < 0.0 { format!("-{}", self.amount.text) } else { self.amount.text.clone() }
     }
+    /// The amount with its year, 8,120백만원(2024년). An editor sees that 지난해 is another one.
+    pub fn dated_text(&self) -> String {
+        self.year().map_or(self.text(), |year| format!("{}({year})", self.text()))
+    }
+    /// The one year that its row and column say, or the words right before it.
+    pub fn year(&self) -> Option<&str> {
+        let Place { names, own, table, .. } = self.place;
+        let near = if table.is_some() { &names[..] } else { &names[names.len().saturating_sub(*own)..] };
+        let mut years = near.iter().filter(|name| re!(r"^(?:19|20)\d\d년$").test(name));
+        let year = years.next()?;
+        years.all(|other| other == year).then_some(year)
+    }
 }
 
 /// A term with its item and its time, for comparing many of them.

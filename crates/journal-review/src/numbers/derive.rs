@@ -99,7 +99,8 @@ impl Step {
 /// The calculations that fit, by the values that they use.
 #[derive(Default)]
 struct Fits {
-    sure: BTreeSet<String>,
+    /// By their words without the years of the values.
+    sure: BTreeMap<String, String>,
     unsure: bool,
 }
 
@@ -107,7 +108,12 @@ impl Fits {
     fn add(&mut self, how: Option<String>, sure: bool) {
         match how {
             Some(how) if sure => {
-                self.sure.insert(how);
+                let plain = re!(r"\(\d{4}년\)").replace_all(&how, |_| String::new());
+                // The same values of two years: no year can be named.
+                let shown = self.sure.entry(plain.clone()).or_insert_with(|| how.clone());
+                if *shown != how {
+                    *shown = plain;
+                }
             }
             how => self.unsure |= how.is_some(),
         }
@@ -115,7 +121,7 @@ impl Fits {
     /// Several calculations that fit are chance.
     fn settle(self) -> Step {
         match (self.sure.len(), self.unsure) {
-            (1, _) => Step::Found(self.sure.into_iter().next().unwrap_or_default()),
+            (1, _) => Step::Found(self.sure.into_values().next().unwrap_or_default()),
             (0, false) => Step::None,
             _ => Step::Unsure,
         }
@@ -240,8 +246,9 @@ impl<'a> Goal<'a> {
     fn difference(&self, cue: Cue) -> Step {
         let minus = |a: &Term, b: &Term| {
             let (high, low) = if a.amount.value >= b.amount.value { (a, b) } else { (b, a) };
-            let low_text = if low.amount.value < 0.0 { format!("({})", low.text()) } else { low.text() };
-            self.is(high.amount.value - low.amount.value, || format!("{} - {low_text}", high.text()))
+            let low_text =
+                if low.amount.value < 0.0 { format!("({})", low.dated_text()) } else { low.dated_text() };
+            self.is(high.amount.value - low.amount.value, || format!("{} - {low_text}", high.dated_text()))
         };
         let terms = || self.fitting(|amount| self.same_unit(amount));
         match cue {
@@ -276,12 +283,12 @@ impl<'a> Goal<'a> {
             let (old_value, new_value) = (old.amount.value, new.amount.value);
             let (high, low) = if new_value >= old_value { (new, old) } else { (old, new) };
             self.is(100.0 * (new_value - old_value) / old_value, || {
-                format!("({} - {}) ÷ {}", high.text(), low.text(), old.text())
+                format!("({} - {}) ÷ {}", high.dated_text(), low.dated_text(), old.dated_text())
             })
         };
         let left = |old: &Term, new: &Term| {
             self.is(100.0 * new.amount.value / old.amount.value, || {
-                format!("{} ÷ {}", new.text(), old.text())
+                format!("{} ÷ {}", new.dated_text(), old.dated_text())
             })
         };
         // 절반으로 줄었다 and 지난해의 80% name what is left.
@@ -311,7 +318,7 @@ impl<'a> Goal<'a> {
         let ratio = |old: &Term, new: &Term| {
             let value = new.amount.value / old.amount.value;
             let same = old.amount.unit.fits(new.amount.unit) && value >= 1.0;
-            self.is(value, || format!("{} ÷ {}", new.text(), old.text())).filter(|_| same)
+            self.is(value, || format!("{} ÷ {}", new.dated_text(), old.dated_text())).filter(|_| same)
         };
         let either = |a: &Term, b: &Term| {
             if a.amount.value <= b.amount.value { ratio(a, b) } else { ratio(b, a) }
@@ -602,7 +609,7 @@ impl<'a> Goal<'a> {
             let named = wholes.iter().any(|(place, _)| *place == Whole::Named);
             for (place, whole) in wholes.iter().filter(|(place, _)| !named || *place == Whole::Named) {
                 let how = self.is(100.0 * part.amount.value / whole.amount.value, || {
-                    format!("{} ÷ {}", part.text(), whole.text())
+                    format!("{} ÷ {}", part.dated_text(), whole.dated_text())
                 });
                 // One item at two times is no part and whole.
                 let in_time = || {
@@ -673,7 +680,7 @@ impl<'a> Goal<'a> {
             }
             let sum = list.iter().map(|term| term.amount.value).sum();
             let how = || {
-                let texts: Vec<_> = list.iter().map(|term| term.text()).collect();
+                let texts: Vec<_> = list.iter().map(|term| term.dated_text()).collect();
                 match &texts[..] {
                     [a, b, .., z] if texts.len() > 4 => format!("{a} + {b} + … + {z}"),
                     texts => texts.join(" + "),
@@ -685,7 +692,10 @@ impl<'a> Goal<'a> {
             if self.amount.unit == Unit::Percent && all && !singled && list.len() <= FEW {
                 for pair in list.windows(2) {
                     let sum = pair[0].amount.value + pair[1].amount.value;
-                    fits.add(self.is(sum, || format!("{} + {}", pair[0].text(), pair[1].text())), true);
+                    fits.add(
+                        self.is(sum, || format!("{} + {}", pair[0].dated_text(), pair[1].dated_text())),
+                        true,
+                    );
                 }
             }
         }
@@ -729,7 +739,7 @@ impl<'a> Goal<'a> {
         let printed: Terms = shares.iter().copied().filter(|term| self.printed(term)).collect();
         let mut fits = Fits::default();
         for list in [printed, shares.into_iter().take(FEW + 1).collect()] {
-            let texts = || list.iter().map(|term| term.text()).collect::<Vec<_>>().join(" - ");
+            let texts = || list.iter().map(|term| term.dated_text()).collect::<Vec<_>>().join(" - ");
             let rest = 100.0 - list.iter().map(|term| term.amount.value).sum::<f64>();
             if !list.is_empty() && list.len() <= FEW && rest > 0.0 {
                 fits.add(self.is(rest, || format!("100% - {}", texts())), true);
@@ -774,7 +784,7 @@ impl<'a> Goal<'a> {
         let mut fits = Fits::default();
         for a in &amounts {
             for people in households.iter().filter(|people| each && **people > 0.0).take(FEW) {
-                fits.add(self.is(a.amount.value / people, || format!("{} ÷ {people}", a.text())), true);
+                fits.add(self.is(a.amount.value / people, || format!("{} ÷ {people}", a.dated_text())), true);
             }
             for b in numbers.iter().filter(|b| !b.is(a)) {
                 let sure = few || b.same_line(a);
@@ -782,7 +792,7 @@ impl<'a> Goal<'a> {
                 if !sure && !(table && a.place.column == b.place.column) {
                     continue;
                 }
-                let product = || format!("{} × {}", a.text(), b.text());
+                let product = || format!("{} × {}", a.dated_text(), b.dated_text());
                 if b.amount.unit == Unit::Percent {
                     let part = a.amount.value * b.amount.value / 100.0;
                     // People and things have no decimals.
@@ -796,7 +806,7 @@ impl<'a> Goal<'a> {
                     continue;
                 }
                 if each {
-                    let how = || format!("{} ÷ {}", a.text(), b.text());
+                    let how = || format!("{} ÷ {}", a.dated_text(), b.dated_text());
                     fits.add(self.is(a.amount.value / number, how), sure);
                 }
                 if rate[a.source] || rate[b.source] {

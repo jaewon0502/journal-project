@@ -566,7 +566,7 @@
   // Figures of a sentence that the excerpts of these sources do not hold. This is advice beside a
   // verdict: nothing is stored, and no option or tick depends on it.
   const numberReasons = {
-    missing: '선택한 발췌에서 찾지 못한 수치', 'other-item': '다른 항목·연도 옆에 있는 수치',
+    missing: '선택한 발췌에서 찾지 못한 수치', direction: '발췌와 부호나 증감 방향이 다른 수치', 'other-item': '다른 항목·연도 옆에 있는 수치',
     unit: '발췌에 다른 단위로 적힌 수치', label: '발췌에 다르게 적힌 번호', 'no-year': '발췌에 적혀 있지 않은 연도'
   };
   const checkedNumbers = new Map();
@@ -576,7 +576,7 @@
     if (!checkedNumbers.has(key)) checkedNumbers.set(key, engine.numberCheck(row.text, excerpts));
     return checkedNumbers.get(key);
   }
-  const numberAdvice = '이것만으로 틀렸다고 할 수는 없습니다. 같은 항목에 다른 수치가 적혀 있는지 보세요.';
+  const numberAdvice = '이것만으로 틀렸다고 할 수는 없습니다. 같은 항목의 수치와 증감 방향을 원자료에서 확인하세요.';
   // '52억 원 - 47억 원 = 5억 원'. The result is the figure of the article, so the copy without the
   // article gives its place instead.
   function calculation({how}, place) {

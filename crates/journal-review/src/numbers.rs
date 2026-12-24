@@ -45,6 +45,8 @@ pub enum Reason {
     Label,
     /// The value stands only beside another item or year.
     OtherItem,
+    /// The value stands there as a rise and the sentence tells of a fall, or the other way round.
+    Direction,
     /// The sentence names a year and no excerpt does.
     NoYear,
 }
@@ -237,7 +239,8 @@ impl<'a> Comparison<'a> {
     }
 
     fn amount(&self, place: usize, figure: &Figure, amount: &Amount) -> Answer {
-        let (mut hits, mut others, mut other_unit, mut shown) = (vec![], vec![], false, None);
+        let (mut hits, mut others, mut opposite) = (vec![], vec![], vec![]);
+        let (mut other_unit, mut shown) = (false, None);
         let cue = match cue_before(&self.text[..figure.range.start], Sign::None) {
             Cue::None => cue_after(after(self.text, figure.range.end, NEAR)),
             cue => cue,
@@ -252,17 +255,17 @@ impl<'a> Comparison<'a> {
                     held |= kind == Match::Same && loose(value);
                     other_unit |= kind == Match::Same && amount.unit.is_mistaken_for(value.unit);
                 }
-                Some(_) if self.is_opposite(cue, amount, term) => {}
+                Some(_) if self.is_opposite(cue, amount, term) => opposite.push(term),
                 Some(kind) => {
                     hits.push(term);
                     let sign = if kind == Match::Same { "=" } else { "≒" };
                     let converted = kind == Match::Rounded || value.size != amount.size;
-                    // 320 in a table of 억 원 reads as the same words.
-                    let same = term.text().replace(' ', "") == amount.text.replace(' ', "");
+                    // 320 in a table of 억 원 reads as the same words, and so does -9 for a fall of 9.
+                    let same = value.text.replace(' ', "") == amount.text.replace(' ', "");
                     let converted = converted && !same;
-                    let how = converted.then(|| format!("{} {sign} {}", term.text(), amount.text));
                     // An equal value needs no explanation.
-                    shown = Some(shown.map_or(how.clone(), |shown: Option<String>| shown.and(how)));
+                    let how = converted.then_some((term, sign));
+                    shown = Some(shown.map_or(how, |shown: Option<_>| shown.and(how)));
                 }
                 None if amount.unit.fits(value.unit) => others.push(term),
                 None => {}
@@ -273,7 +276,12 @@ impl<'a> Comparison<'a> {
                 _ if self.names_another_item(place, figure, cue, &hits, &others) => {
                     Answer::Unsupported(Reason::OtherItem)
                 }
-                Some(how) => Answer::Calculated(how),
+                Some((term, sign)) => {
+                    // Equal values of two years: no year can be named.
+                    let one_year = hits.iter().all(|hit| hit.year() == term.year());
+                    let value = if one_year { term.dated_text() } else { term.text() };
+                    Answer::Calculated(format!("{value} {sign} {}", amount.text))
+                }
                 None => Answer::Held,
             };
         }
@@ -291,7 +299,13 @@ impl<'a> Comparison<'a> {
         let other_unit = other_unit
             || amount.unit == Unit::Percent
                 && matches!(self.goal(place, figure, &points).derive(), Step::Found(_));
-        Answer::Unsupported(if other_unit { Reason::Unit } else { Reason::Missing })
+        // The other direction of another item says nothing about this one.
+        let turned = !opposite.is_empty() && !self.names_another_item(place, figure, cue, &opposite, &others);
+        Answer::Unsupported(match (other_unit, turned) {
+            (true, _) => Reason::Unit,
+            (_, true) => Reason::Direction,
+            _ => Reason::Missing,
+        })
     }
 
     fn goal<'g>(&'g self, place: usize, figure: &Figure, amount: &'g Amount) -> Goal<'g> {

@@ -116,7 +116,7 @@ test('요약 뒤의 기록은 전과 같은 글이고, 수치 안내는 화면�
   assert.deepEqual(record.filter(line => !line.startsWith('기록 시각')), ['원자료와 충돌', cases[1][0],
     '근거와 대조한 수정 문구 · 개장식 참여자는 51명이었다.', '판단 이유 · 자료와 대조했다.',
     '근거 · 개장식 명부 · 확정본 · 1쪽', roll.url, roll.excerpt,
-    '선택한 발췌에서 찾지 못한 수치 · 50명', '이것만으로 틀렸다고 할 수는 없습니다. 같은 항목에 다른 수치가 적혀 있는지 보세요.']);
+    '선택한 발췌에서 찾지 못한 수치 · 50명', '이것만으로 틀렸다고 할 수는 없습니다. 같은 항목의 수치와 증감 방향을 원자료에서 확인하세요.']);
   assert.match(p.record(2).textContent, /선택한 발췌에서 찾지 못한 수치 · 50명이것만으로 틀렸다고/);
   assert.match(p.record(14).textContent, /내용 근거 · 선택한 발췌에서 찾지 못한 수치 · 6명/);
   assert.doesNotMatch(p.record(3).textContent, /찾지 못한 수치/);

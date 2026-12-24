@@ -6,9 +6,11 @@ const {domainToUnicode} = require('node:url');
 // Node accepts a host with a broken international label such as xn--a. The url crate refuses it,
 // as the URL standard does. No such host can be registered, so these calls are left out.
 const broken = text => [...text.matchAll(/xn--[^.:/\\?#@"\s]*/giu)].some(([label]) => /^xn--/iu.test(domainToUnicode(label)));
-// The url crate also writes two addresses differently that are not web addresses: a space before
-// ? or # in mailto:a ?b, and .. or an empty first folder in file:////a/../b. No source can have them.
-const offWeb = text => /"\s*(?!https?:)[a-z]+:(?!\/)[^"?#]* [?#]/iu.test(text) || /"\s*file:(?:[^"?#]*\.\.|\/\/[^"?#/]*\/\/)/iu.test(text);
+// The url crate also writes three addresses differently that are not web addresses: a space before
+// ? or # in mailto:a ?b, .. or an empty first folder in file:////a/../b, and a first \ in \a that
+// belongs to a page at custom://. No source can have them.
+const offWeb = text => /"\s*(?!https?:)[a-z]+:(?!\/)[^"?#]* [?#]/iu.test(text) || /"\s*file:(?:[^"?#]*\.\.|\/\/[^"?#/]*\/\/)/iu.test(text)
+  || /"args":\["\s*\\\\[^"]*","\s*custom:/iu.test(text);
 const left = {host: 0, offWeb: 0};
 const call = (module, fn, ...args) => {
   const line = JSON.stringify({module, fn, args});
@@ -48,4 +50,4 @@ for (let i = 0; i < Number(count); i++) {
   call('field-citation', 'fromSource', two);
   if (chance(.3)) call('factcheck-engine', 'prepare', '참여자는 50명이다.', [one, two].slice(0, 1 + Math.floor(random() * 2)), []);
 }
-console.error(`left out: ${left.host} calls with a broken international host name, ${left.offWeb} with a mailto: or file: address that the url crate writes differently`);
+console.error(`left out: ${left.host} calls with a broken international host name, ${left.offWeb} with a mailto:, file: or custom: address that the url crate writes differently`);

@@ -6,7 +6,7 @@ const engine = require('../docs/reader/factcheck-engine.js');
 const {sameRecord} = require('../docs/reader/workspace-snapshot.js');
 
 const source = (id, excerpt) => ({id, title:'가상 ' + id, url:'https://club.example/' + id, version:'확정본', locator:'1쪽', excerpt});
-const meaning = '이것만으로 틀렸다고 할 수는 없습니다. 같은 항목에 다른 수치가 적혀 있는지 보세요.';
+const meaning = '이것만으로 틀렸다고 할 수는 없습니다. 같은 항목의 수치와 증감 방향을 원자료에서 확인하세요.';
 const lines = (p, id) => p.el(id).hidden ? [] : [...p.el(id).children].map(line => line.textContent);
 async function page(t, article, sources, suffix) {
   const p = open(t, suffix);
@@ -63,7 +63,20 @@ test('두 쪽이 같은 계산은 적지 않고, 도움말은 찾지 못한 수�
   p.list()[1].click();
   p.tick('row-sources', 'budget');
   assert.deepEqual(lines(p, 'number-notes'), ['선택한 발췌에서 찾지 못한 수치 · 900명', meaning,
-    '발췌로 계산한 값 · 378억 원 - 320억 원 = 58억 원']);
+    '발췌로 계산한 값 · 378억 원(2027년) - 320억 원(2026년) = 58억 원']);
+});
+
+test('증감 방향이 다른 수치는 찾지 못한 수치와 따로 적고, 계산한 줄에는 어느 해의 값인지 적는다', async t => {
+  const table = source('table', '(단위: 억 원)\n분야 | 2026년 | 2027년 | 증감\n돌봄 | 320 | 378 | 58');
+  const contracts = source('contracts', '(단위: 백만원)\n구분 | 2024년 | 2025년\n수의계약 | 8,120 | 9,630');
+  const p = await page(t, '돌봄 예산은 올해보다 58억 원 줄었다.\n수의계약 금액은 지난해 81억 2000만원이었다.', [table, contracts]);
+  p.judge({status:'fact', sources:['table']});
+  assert.match(p.record(1).textContent, /발췌와 부호나 증감 방향이 다른 수치 · 58억 원/);
+  assert.doesNotMatch(p.record(1).textContent, /찾지 못한 수치/);
+  assert.match(p.text('result-summary'), /발췌에서 찾지 못한 수치가 있는 문장 1개 · 1번/);
+  p.list()[0].click();
+  p.tick('row-sources', 'contracts');
+  assert.deepEqual(lines(p, 'number-notes'), ['발췌로 계산한 값 · 8,120백만원(2024년) = 81억 2000만원']);
 });
 
 test('요약에는 발췌에서 찾지 못한 수치가 있는 문장만 세고, 계산만 있는 문장은 세지 않는다', async t => {

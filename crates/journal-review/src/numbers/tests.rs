@@ -30,8 +30,9 @@ fn expect(cases: &[(&str, &str, &str)]) {
 
 #[test]
 fn a_note_has_the_names_of_the_page() {
-    let reasons = [Reason::Missing, Reason::Unit, Reason::Label, Reason::OtherItem, Reason::NoYear];
-    assert_eq!(json!(reasons), json!(["missing", "unit", "label", "other-item", "no-year"]));
+    let reasons =
+        [Reason::Missing, Reason::Unit, Reason::Label, Reason::OtherItem, Reason::Direction, Reason::NoYear];
+    assert_eq!(json!(reasons), json!(["missing", "unit", "label", "other-item", "direction", "no-year"]));
     let note = Unsupported { start: 5, end: 8, text: "50명".into(), reason: Reason::Missing };
     assert_eq!(json!(note), json!({"start": 5, "end": 8, "text": "50명", "reason": "missing"}));
 }
@@ -602,7 +603,7 @@ fn a_share_needs_the_names_of_the_sentence() {
     );
     assert_eq!(
         calculated("2025년 처리율은 90%다.", "구분 | 2024년 | 2025년\n접수 | 400 | 500\n처리 | 380 | 450"),
-        "90% = 450 ÷ 500 = 90%"
+        "90% = 450(2025년) ÷ 500(2025년) = 90%"
     );
 }
 
@@ -630,17 +631,25 @@ fn a_change_has_an_order_and_a_direction() {
         ("2024년 지원액은 전년보다 10억 원 늘었다.", budget, "10억 원:missing"),
     ]);
     for (sentence, excerpt, expected) in [
-        ("지원액은 10억 원 늘었다.", budget, "10억 원 = 50억 원 - 40억 원 = 10억 원"),
-        ("지원액 증가율은 25%다.", budget, "25% = (50억 원 - 40억 원) ÷ 40억 원 = 25%"),
-        ("빈집은 3년 새 17채 줄었다.", homes, "17채 = 71채 - 54채 = 17채"),
-        ("빈집은 지난해보다 4채 줄었다.", homes, "4채 = 58채 - 54채 = 4채"),
+        ("지원액은 10억 원 늘었다.", budget, "10억 원 = 50억 원(2025년) - 40억 원(2024년) = 10억 원"),
+        (
+            "지원액 증가율은 25%다.",
+            budget,
+            "25% = (50억 원(2025년) - 40억 원(2024년)) ÷ 40억 원(2024년) = 25%",
+        ),
+        ("빈집은 3년 새 17채 줄었다.", homes, "17채 = 71채(2022년) - 54채(2025년) = 17채"),
+        ("빈집은 지난해보다 4채 줄었다.", homes, "4채 = 58채(2024년) - 54채(2025년) = 4채"),
         (
             "3분기 매출은 직전 분기보다 10% 증가했다.",
             quarters,
             "10% = (330억 원 - 300억 원) ÷ 300억 원 = 10%",
         ),
         ("가동은 나동보다 5억 원 많다.", "가동 52억 원, 나동 47억 원", "5억 원 = 52억 원 - 47억 원 = 5억 원"),
-        ("지원액 변화율은 -20%다.", "2024년 5억 원, 2025년 4억 원", "20% = (5억 원 - 4억 원) ÷ 5억 원 = 20%"),
+        (
+            "지원액 변화율은 -20%다.",
+            "2024년 5억 원, 2025년 4억 원",
+            "20% = (5억 원(2024년) - 4억 원(2025년)) ÷ 5억 원(2024년) = 20%",
+        ),
     ] {
         assert_eq!(calculated(sentence, excerpt), expected, "{sentence}");
         assert_eq!(notes(sentence, excerpt), "", "{sentence}");
@@ -658,9 +667,9 @@ fn a_sign_is_part_of_a_value() {
         ("영업이익은 30억 원 늘었다.", "영업이익 2024년 △20억원, 2025년 50억원", "30억 원:missing"),
         ("영하 4도에서 영상 6도로 10도 올랐다.", "-4℃ → 6℃", ""),
         ("영하 4도에서 영상 6도로 2도 올랐다.", "-4℃ → 6℃", "2도:missing"),
-        ("성장률은 -0.7%였다.", "성장률 0.7%", "0.7%:missing"),
-        ("기온은 영하 8도까지 떨어졌다.", "최저기온 8도", "8도:missing"),
-        ("수출은 6.1% 늘었다.", "수출 증감률 -6.1%", "6.1%:missing"),
+        ("성장률은 -0.7%였다.", "성장률 0.7%", "0.7%:direction"),
+        ("기온은 영하 8도까지 떨어졌다.", "최저기온 8도", "8도:direction"),
+        ("수출은 6.1% 늘었다.", "수출 증감률 -6.1%", "6.1%:direction"),
         ("수출은 6.1% 줄었다.", "수출 증감률 -6.1%", ""),
         ("수출은 6.1% 감소했다.", "수출 △6.1%", ""),
         ("올해 교통비는 21억 원 깎였다.", "구분 | 2025 예산 | 증감\n교통비 | 279억원 | △21억원", ""),
@@ -772,7 +781,10 @@ fn an_unsure_calculation_is_silent() {
         ("내국인은 2만3440명이다.", market, "2만3440명:missing"),
     ]);
     // 930 ÷ 1,331 is 70% too, but one row over two years is no share.
-    assert_eq!(calculated("지난해 신청자의 70%가 지원을 받았다.", rent), "70% = 1,331 ÷ 1,902 ≒ 70%");
+    assert_eq!(
+        calculated("지난해 신청자의 70%가 지원을 받았다.", rent),
+        "70% = 1,331(2025년) ÷ 1,902(2025년) ≒ 70%"
+    );
     assert_eq!(
         calculated("한 달 평균 관람객은 1만4100명이다.", "석 달 동안 관람객 4만 2,300명"),
         "1만4100명 = 4만 2,300명 ÷ 석 달 = 1만4100명"
@@ -906,10 +918,12 @@ fn a_change_column_has_a_direction() {
     let table = "(단위: 억 원)\n분야 | 2026년 | 2027년 | 증감\n돌봄 | 320 | 378 | 58\n청소년 | 50 | 41 | -9";
     expect(&[
         ("돌봄 예산은 올해보다 58억 원 늘었다.", table, ""),
-        ("돌봄 예산은 올해보다 58억 원 줄었다.", table, "58억 원:missing"),
-        ("돌봄 예산은 올해보다 58억 원 깎였다.", table, "58억 원:missing"),
+        ("돌봄 예산은 올해보다 58억 원 줄었다.", table, "58억 원:direction"),
+        ("돌봄 예산은 올해보다 58억 원 깎였다.", table, "58억 원:direction"),
         ("청소년 예산은 올해보다 9억 원 줄었다.", table, ""),
-        ("청소년 예산은 올해보다 9억 원 늘었다.", table, "9억 원:missing"),
+        ("청소년 예산은 올해보다 9억 원 늘었다.", table, "9억 원:direction"),
+        // The fall of another item says nothing about this one.
+        ("돌봄 예산은 올해보다 9억 원 늘었다.", table, "9억 원:missing"),
         // A table without signs: its line says so, or the two years do.
         ("교통비는 21억 원 깎였다.", "구분 | 증감\n교통비 | 21억 원 감소", ""),
         (
@@ -919,6 +933,7 @@ fn a_change_column_has_a_direction() {
         ),
     ]);
     assert_eq!(how("돌봄 예산은 올해보다 58억 원 늘었다.", table), [""; 0]);
+    assert_eq!(how("청소년 예산은 올해보다 9억 원 줄었다.", table), [""; 0]);
 }
 
 #[test]
@@ -942,4 +957,24 @@ fn a_kept_excerpt_gives_the_same_answer() {
         assert!(unsupported_numbers(&format!("다동은 {i}억 원이다."), &other).unsupported.is_empty());
     }
     assert_eq!(json!(unsupported_numbers("격차는 5억 원이다.", &[first])), json!(fresh));
+}
+
+#[test]
+fn a_calculation_names_the_year_of_its_values() {
+    let table = "(단위: 백만원)\n구분 | 2023년 | 2024년 | 2025년\n수의계약 | 7,350 | 8,120 | 9,630\n입찰 | 4,100 | 4,100 | 5,200";
+    for (sentence, excerpt, expected) in [
+        // 지난해 is 2025 for the editor. The program cannot know, but it can say whose value it is.
+        ("수의계약 금액은 지난해 81억 2000만원이었다.", table, "8,120백만원(2024년) = 81억 2000만원"),
+        ("수의계약은 96억 3천만 원이다.", table, "9,630백만원(2025년) = 96억 3천만 원"),
+        // Two years with the same value.
+        ("입찰 금액은 41억 원이다.", table, "4,100백만원 = 41억 원"),
+        // The year of an earlier amount is not said of these.
+        (
+            "가동과 나동의 공사비 격차는 18억 원이다.",
+            "2024년 총액 52억 원, 가동 30억 원, 나동 12억 원",
+            "30억 원 - 12억 원 = 18억 원",
+        ),
+    ] {
+        assert_eq!(how(sentence, excerpt), [expected], "{sentence}");
+    }
 }

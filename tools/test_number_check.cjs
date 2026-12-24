@@ -55,7 +55,7 @@ test('두 수로 계산되는 값은 식을 보여 준다', () => {
 
 test('방향, 기준, 부호가 맞을 때만 계산으로 확인한다', () => {
   const budget = '지원액 2024년 40억 원, 2025년 50억 원';
-  assert.deepEqual(how('지원액은 25% 늘었다.', budget), ['(50억 원 - 40억 원) ÷ 40억 원 = 25%']);
+  assert.deepEqual(how('지원액은 25% 늘었다.', budget), ['(50억 원(2025년) - 40억 원(2024년)) ÷ 40억 원(2024년) = 25%']);
   for (const [sentence, excerpt, note] of [
     ['지원액은 10억 원 줄었다.', budget, '10억 원 missing'],
     ['지원액은 20% 늘었다.', budget, '20% missing'],
