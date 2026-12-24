@@ -7,7 +7,7 @@ use journal_source::re;
 use std::ops::Range;
 
 /// The words of a clause that carry a subject or topic particle.
-fn subjects_of(clause: &str) -> Vec<String> {
+pub(crate) fn subjects_of(clause: &str) -> Vec<String> {
     let punctuation = re!(r#"^[“"‘'「『(]+|[,，]$"#);
     let marked = re!(r"[가-힣](?:은|는|이|가)$");
     // Adnominal forms (같은 · 많은 · 시행되는) and nouns ending in 이/가 (추가 · 국가 · 어린이)
