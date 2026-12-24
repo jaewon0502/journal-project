@@ -48,7 +48,7 @@ fn core(root: &Path) -> Result<String, Box<dyn Error>> {
 }
 
 /// Compile the readers. Panic messages name source files, so the paths of this
-/// computer are left out to give the same bytes everywhere.
+/// computer are left out to give the same bytes on every Mac. Linux gives others.
 fn wasm(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
     let home =
         env::var_os("CARGO_HOME").map(PathBuf::from).or(env::home_dir().map(|home| home.join(".cargo")));

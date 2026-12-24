@@ -33,7 +33,11 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace
-      # The committed file was built on macOS. If Linux gives other bytes, move this step
-      # to a job that runs on macos-latest.
+  # The committed docs/reader/journal-core.js is built on macOS. The same compiler gives
+  # other bytes on Linux, so only a Mac can compare them. The tests above run that same file.
+  page-core:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
       - name: Page core matches its Rust source
         run: cargo xtask core --check
