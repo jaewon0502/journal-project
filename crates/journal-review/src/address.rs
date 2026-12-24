@@ -1,6 +1,7 @@
 //! Web addresses of sources: opening a page and recognizing the same document.
 
 use crate::error::{Result, refuse};
+use crate::json::parse_url;
 use crate::loose::number;
 use journal_source::js::{compare, nfkc};
 use journal_source::re;
@@ -166,8 +167,8 @@ fn keep_file(_: &str, value: &str) -> String {
 
 /// The address that opens the source at its page, or `None` for an example source.
 pub fn source_target(source: Location) -> Result<Option<SourceTarget>> {
-    let mut url = Url::parse(source.url)?;
-    let origin = source.origin_url.filter(|origin| !origin.is_empty()).map(Url::parse).transpose()?;
+    let mut url = parse_url(source.url)?;
+    let origin = source.origin_url.filter(|origin| !origin.is_empty()).map(parse_url).transpose()?;
     if [Some(&url), origin.as_ref()].into_iter().flatten().any(|u| !is_public_web(u) || is_invalid_host(u)) {
         return Ok(None);
     }
@@ -212,7 +213,7 @@ pub fn source_target(source: Location) -> Result<Option<SourceTarget>> {
 ///
 /// Keep document selectors such as ?docId=, discard navigation and tracking variants.
 pub(crate) fn origin_address(url: &str) -> Result<String> {
-    Ok(document_address(&Url::parse(url)?, 0))
+    Ok(document_address(&parse_url(url)?, 0))
 }
 
 fn document_address(url: &Url, depth: u8) -> String {

@@ -1,7 +1,7 @@
 // Answer JSONL calls from stdin with the original JavaScript modules in reference/.
 'use strict';
 const fs = require('node:fs'), path = require('node:path');
-const {encode, decode, modules, fileOf, clockAt} = require('./codec.cjs');
+const {encode, decode, modules, fileOf, clockAt, setClock} = require('./codec.cjs');
 require('./log.cjs');
 const api = Object.fromEntries(modules.map(name => [name, require(path.join(__dirname, 'reference', fileOf(name)))]));
 // The address parser of the browser, for comparison with the url crate.
@@ -12,9 +12,8 @@ api.url = {
   query: text => [...new URLSearchParams(text)],
   writeQuery: pairs => { const query = new URLSearchParams(pairs); query.sort(); return query.toString(); },
 };
-const RealDate = Date;
 let now = 0;
-globalThis.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : [now])); } };
+setClock(() => now);
 // readline would also split at U+2028 and U+2029 inside a call.
 fs.readFileSync(0, 'utf8').split('\n').forEach((line, i) => {
   if (!line.trim()) return;

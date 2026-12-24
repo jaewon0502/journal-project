@@ -21,7 +21,8 @@ def main():
     for path in sorted(ROOT.rglob('*')):
         if not path.is_file() or any(p in {'.git', '__pycache__', '.pytest_cache', '.venv', 'node_modules'} for p in path.relative_to(ROOT).parts):
             continue
-        if path == ROOT / '.git':
+        # Cargo builds into the top folder target. crates/ has a source folder of that name.
+        if path == ROOT / '.git' or path.relative_to(ROOT).parts[0] == 'target':
             continue
         rel = path.relative_to(ROOT).as_posix()
         if path.suffix.lower() in FORBIDDEN_SUFFIXES or path.name.startswith('.env') or 'prompts' in path.relative_to(ROOT).parts:

@@ -25,3 +25,15 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Reader interaction regressions
         run: npm test
+      - name: Parity checks notice planted faults
+        run: node --test tools/rust_parity/test_checks.cjs
+      # cargo installs the toolchain that rust-toolchain.toml names.
+      - name: Rust format, lint and tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+      # The committed file was built on macOS. If Linux gives other bytes, move this step
+      # to a job that runs on macos-latest.
+      - name: Page core matches its Rust source
+        run: cargo xtask core --check

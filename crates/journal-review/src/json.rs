@@ -4,6 +4,8 @@ use journal_source::digest::sha256_text;
 use serde::Serialize;
 use serde_json::Value;
 use std::cell::RefCell;
+use std::cmp::Ordering;
+use url::{ParseError, Url};
 
 thread_local! {
     static HALVES: RefCell<Vec<(char, u16)>> = const { RefCell::new(Vec::new()) };
@@ -25,6 +27,26 @@ pub(crate) fn stringify(value: &impl Serialize) -> String {
     HALVES.with_borrow(|halves| {
         // JSON.stringify escapes half of a pair.
         halves.iter().fold(text, |text, (stand_in, half)| text.replace(*stand_in, &format!("\\u{half:04x}")))
+    })
+}
+
+/// `new URL(address)`, which writes U+FFFD in place of half of a surrogate pair.
+pub(crate) fn parse_url(address: &str) -> Result<Url, ParseError> {
+    HALVES.with_borrow(|halves| {
+        let text =
+            halves.iter().fold(address.to_owned(), |text, (stand_in, _)| text.replace(*stand_in, "\u{fffd}"));
+        Url::parse(&text)
+    })
+}
+
+/// The order of `<` and `sort()` for the original text, by UTF-16 code unit.
+pub(crate) fn compare(a: &str, b: &str) -> Ordering {
+    HALVES.with_borrow(|halves| {
+        let original = |unit: u16| {
+            let half = halves.iter().find(|(stand_in, _)| *stand_in as u32 == u32::from(unit));
+            half.map_or(unit, |(_, half)| *half)
+        };
+        a.encode_utf16().map(original).cmp(b.encode_utf16().map(original))
     })
 }
 
@@ -134,6 +156,20 @@ mod tests {
         let text = with_halves(&halves, || stringify(&("가\u{e000}", "\u{e001}\u{e002}")));
         assert_eq!(text, "[\"가\\ud83d\",\"\\ude00\u{e002}\"]");
         assert_eq!(stringify(&"\u{e000}"), "\"\u{e000}\"");
+    }
+
+    #[test]
+    fn addresses_and_order_follow_the_original_halves() {
+        let halves = [('\u{e000}', 0xde00), ('\u{e001}', 0xd83d)];
+        with_halves(&halves, || {
+            let address = parse_url("https://a.example/\u{e000}.pdf").map(String::from);
+            assert_eq!(address.as_deref(), Ok("https://a.example/%EF%BF%BD.pdf"));
+            // The halves sort by their own numbers, and before every other private character.
+            assert_eq!(compare("\u{e001}", "\u{e000}"), Ordering::Less);
+            assert_eq!(compare("b\u{e001}", "b😀"), Ordering::Less);
+            assert_eq!(compare("\u{e000}", "\u{e002}"), Ordering::Less);
+        });
+        assert_eq!(compare("\u{e001}", "\u{e000}"), Ordering::Greater);
     }
 
     #[test]

@@ -2,13 +2,14 @@
 
 use crate::address::origin_address;
 use crate::error::{Result, refuse};
+use crate::json::compare;
 use crate::loose::{self, Field};
 use crate::source::{Catalog, Source, nonblank, related_documents};
 use crate::spans::{checked_clause, outside, strict_span};
 use crate::speech::{SpeechScope, excerpt_identity, only_reports, single_assertion};
 use crate::verdict::{Content, ContentStatus, Judgment, Status, Verdict};
 use crate::wording::{ends_in_value_judgment, event_fact, forecast, has_assessment, quantitative};
-use journal_source::js::{compare, trim};
+use journal_source::js::trim;
 use journal_source::re;
 use serde::Deserialize;
 use serde_json::Value;
