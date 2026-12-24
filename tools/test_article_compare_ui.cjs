@@ -710,7 +710,9 @@ test('이전 버전이 부인 발언에서 잘라낸 숫자 반증은 저장 파
   const restored = engine.report(article, old.sources, old.receipts);
   assert.equal(restored.complete, false);
   assert.equal(restored.contentContradictedCount, 0);
-  assert.equal(restored.rows[0].priorDecision, null);
+  // The old verdict only fills the form for a new check.
+  assert.deepEqual([restored.rows[0].status, restored.rows[0].receipt, restored.rows[0].priorDecision], ['pending', null, old.receipts[0]]);
+  assert.match(restored.rows[0].reviewNote, /판정 기준이 바뀌어 전에 고른 판단을 그대로 기록할 수 없습니다/);
   const current = {...old, receipts:[engine.decide(restored.rows[0], {...old.receipts[0], contentStatus:'unverified'}, old.sources)]};
   p.load('left','종전 판정.json',JSON.stringify(old)); p.load('right','귀속 확인.json',JSON.stringify(current));
   await p.settled(); p.el('ack').click(); p.el('compare').click();
@@ -982,15 +984,15 @@ test('파일이나 나머지 판정이 달라도 양쪽에 동일한 저장 기�
   file.sources = [{id:'minutes', title:'회의록', version:'1판', url:'https://assembly.example/minutes',
     locator:'표 1', excerpt:'시범 구역은 한 곳이다. 조사 시점은 4월이다. 의회는 어제 예산안을 의결했다.'}];
   const rows = engine.prepare(file.article, file.sources).rows;
-  const decide = (row, status) => engine.decide(row, {status, acknowledged:true, reason:'회의록에서 확인했다.',
+  const decide = (row, status, reason = '회의록에서 확인했다.') => engine.decide(row, {status, acknowledged:true, reason,
     sourceIds:status === 'opinion' ? [] : ['minutes']}, file.sources);
   file.receipts = rows.map((row, i) => decide(row, i === 3 ? 'opinion' : 'fact'));
   const [first, second, third, opinion] = file.receipts;
   const original = JSON.stringify(file);
   // Both source files retain the first judgment and the excluded opinion. A third judgment
-  // is disputed, while the second will be independently recorded with the same evidence.
+  // is disputed, while the second will be independently recorded with the same evidence and a reason of its own.
   t.mock.timers.tick(1000);
-  const rechecked = decide(rows[1], 'fact');
+  const rechecked = decide(rows[1], 'fact', '조사 시점을 회의록에서 따로 확인했다.');
   assert.notEqual(rechecked.recordedAt, second.recordedAt);
   const modified = {...file, receipts:[first, rechecked, decide(rows[2], 'contradicted'), opinion]};
   p.reviewers();
@@ -1012,10 +1014,14 @@ test('파일이나 나머지 판정이 달라도 양쪽에 동일한 저장 기�
   await p.settled(); p.el('compare').click();
   assert.match(output.textContent, /양쪽에 동일한 판정 기록 · 1\/2개/);
   assert.match(output.textContent, /동일 기록을 제외한 사실 판정 일치율 100% \(1\/1\)/);
-  p.load('right', '새로판정.json', JSON.stringify({...file, receipts:rows.map((row,i) => decide(row,i === 3?'opinion':'fact'))}));
+  p.load('right', '새로판정.json', JSON.stringify({...file, receipts:rows.map((row,i) => decide(row,i === 3?'opinion':'fact','회의록 표 1을 새로 읽었다.'))}));
   await p.settled(); p.el('compare').click();
   assert.match(output.textContent, /양쪽에 동일한 판정 기록 · 0\/3개/);
   assert.doesNotMatch(output.textContent, /동일 기록을 제외한 사실 판정 일치율/);
+  // Only the time differs: a record signed again cannot be told from one written twice in the same words.
+  p.load('right', '같은문장.json', JSON.stringify({...file, receipts:rows.map((row,i) => decide(row,i === 3?'opinion':'fact'))}));
+  await p.settled(); p.el('compare').click();
+  assert.match(output.textContent, /양쪽에 동일한 판정 기록 · 3\/3개.*이 가운데 3개는 기록한 때가 서로 다릅니다/s);
 });
 
 test('일반 비교에서 반복 구절은 저장한 구간까지만 표시하고 구형 비교 구절은 고유한 원문 범위를 보여 준다', async t => {

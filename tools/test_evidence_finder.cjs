@@ -380,3 +380,26 @@ test('사건의 연도를 첫 열에 둔 표에서는 주장한 수가 다른 �
   const [first] = find(unrelated, '2018년 부상자는 132명이었나?');
   assert.notEqual(first.paragraph, 2, '문서 번호에는 연도 표의 우선순위를 주지 않는다.');
 });
+
+test('다른 낱말을 품은 사업 이름도 그 해의 칸을 찾는다', () => {
+  const {search} = require('../docs/reader/evidence-search.js');
+  const names = ['사이버 안전', '전월세 지원', '마을 도서관', '어린이 급식', '의원급 의료 지원'];
+  const rows = names.map((name, i) => `${name}\t${10 + i}\t${20 + i}`);
+  const spent = ['구분\t2024년 결산(억 원)\t2025년 결산(억 원)', ...rows].join('\n');
+  names.forEach((name, i) => {
+    const {passages, gap} = search(spent, `2025년 ${name} 결산액은 얼마인가?`);
+    assert.equal(gap, null, name);
+    assert.deepEqual([passages[0].text, passages[0].fiscalCell.value], [rows[i], String(20 + i)], name);
+  });
+  const {parseYearMatrix, findYearMatrixCell} = require('../docs/reader/evidence-columns.js');
+  const counts = parseYearMatrix(['구분\t2024\t2025', ...rows, 'pv 설비\t15\t25'].join('\n'));
+  [...names, 'PV 설비'].forEach((name, i) =>
+    assert.equal(findYearMatrixCell(counts, `2025년 ${name}의 값은 얼마인가?`)?.value, String(20 + i), name));
+});
+
+test('글자 사이를 벌려 쓴 표 항목도 찾고 줄은 인쇄된 그대로 보여 준다', () => {
+  const rows = ['구  분      2019년   2020년', '호    주       31,604    31,264', '행 정 복 지 위 원 장   17   21', '일    본    22,565   22,627'];
+  const hits = find(rows.join('\n'), '호주 수출은 31,264였다.');
+  assert.deepEqual([hits[0].text, hits[0].matched], [rows[1], ['호주', '31264']]);
+  assert.equal(find(rows.join('\n'), '행정복지위원장은 21명이다.')[0].text, rows[2]);
+});

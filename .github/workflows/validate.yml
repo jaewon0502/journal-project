@@ -25,3 +25,19 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Reader interaction regressions
         run: npm test
+      - name: Parity checks notice planted faults
+        run: node --test tools/rust_parity/test_checks.cjs
+      # cargo installs the toolchain that rust-toolchain.toml names.
+      - name: Rust format, lint and tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+  # The committed docs/reader/journal-core.js is built on macOS. The same compiler gives
+  # other bytes on Linux, so only a Mac can compare them. The tests above run that same file.
+  page-core:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Page core matches its Rust source
+        run: cargo xtask core --check

@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/journal-hwp",
+    "crates/journal-law",
+    "crates/journal-pdf",
+    "crates/journal-review",
+    "crates/journal-source",
+    "crates/journal-wasm",
+    "crates/xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+strip = "none"
+
+# docs/reader/journal-core.js. `cargo xtask core` builds it.
+[profile.wasm]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# The pattern matcher is slow without optimization, and the tests rely on it.
+[profile.dev.package."*"]
+opt-level = 2

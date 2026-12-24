@@ -24,6 +24,9 @@ class Assets(HTMLParser):
         a = dict(attrs)
         if tag == 'script' and a.get('src'):
             self.names.add(a['src'])
+            # The licences ask for their texts beside the code of others in this script.
+            if a['src'] == 'journal-core.js':
+                self.names.add('third-party-licenses.txt')
         if tag == 'link' and a.get('rel') == 'stylesheet':
             self.names.add(a['href'])
 
@@ -36,7 +39,7 @@ def html(name, method, tasks):
     assert count == 1
     if name == 'field-review.html':
         if method == 'manual':
-            for asset in ('factcheck-engine.js', 'field-citation.js', 'field-evidence.js'):
+            for asset in ('journal-core.js', 'factcheck-engine.js', 'field-citation.js', 'field-evidence.js'):
                 contents = contents.replace(f'<script defer src="{asset}"></script>', '')
             contents, count = re.subn(r'<details id="field-evidence".*?</details>', '', contents, count=1, flags=re.S)
             assert count == 1

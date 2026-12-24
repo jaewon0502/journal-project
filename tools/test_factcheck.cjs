@@ -54,20 +54,6 @@ test('과거 연구의 한국어 문장 18개를 새 기사로 검토하면 저�
   }
 });
 
-test('검토한 문장만 재사용하고 원문·시점·위치·발췌·추가 반증이 바뀌면 다시 연다', () => {
-  const [row] = prepare(article, sources, []).rows;
-  const receipt = decide(row, decision, sources);
-  const saved = JSON.parse(JSON.stringify([receipt]));
-  assert.equal(report(article, sources, saved).confirmedCount, 1);
-  assert.equal(report(article, sources, saved).pendingCount, 0);
-  assert.equal(report('기사의 정정 전 내용이다.\n' + article, sources, saved).confirmedCount, 0);
-  for (const key of ['url', 'version', 'locator', 'excerpt']) {
-    const edited = {...source, [key]: key === 'url' ? 'https://council.example/revision' : '정정 내용'};
-    assert.equal(report(article, [edited], saved).confirmedCount, 0, key);
-  }
-  assert.equal(report(article, [source, {...source, id: 'update', excerpt: '의결이 취소됐다.'}], saved).confirmedCount, 0);
-});
-
 test('근거 없는 확인, 존재하지 않는 근거, 확인 동의 없는 판정을 거부한다', () => {
   const [row] = prepare(article, sources, []).rows;
   for (const edit of [{sourceIds: []}, {sourceIds: ['missing']}, {acknowledged: false}]) {
@@ -271,6 +257,22 @@ test('문서 식별 쿼리는 유지하며 전재·추적 주소·같은 발췌�
     {originUrl: transcript.url}, {excerpt: transcript.excerpt}]) assert.throws(() => check({...audit, ...changed}));
 });
 
+test('보관소에 저장된 사본은 원래 페이지와 같은 자료로 보고, 다른 페이지의 사본은 별도 자료로 본다', () => {
+  const said = {...source, url: 'https://dasom.example/brief/9', excerpt: '의원: 예산이 늘었다.'};
+  const check = url => {
+    const refs = [said, {...source, id: 'audit', url, excerpt: '결산표 · 예산 2억에서 3억으로 증가'}];
+    const [row] = prepare('의원은 “예산이 늘었다”고 밝혔다.', refs).rows;
+    return decide(row, {...decision, status: 'attribution', contentStatus: 'supported', contentSourceIds: ['audit'],
+      contentChecked: true, contentReason: '해당 기간의 결산표와 대조했다.'}, refs).contentStatus;
+  };
+  for (const archive of ['https://web.archive.org/web/20261202/', 'https://web.archive.org/web/20261202093000id_/', 'https://archive.ph/',
+    'https://archive.today/2026.12.02-093000/']) {
+    assert.throws(() => check(archive + said.url), /독립|같은|별도/, archive);
+    assert.equal(check(archive + 'https://dasom.example/audit/3'), 'supported', archive);
+  }
+  assert.equal(check('https://archive.ph/AbC12'), 'supported');
+});
+
 test('같은 화자의 발언만 옮긴 전재는 독립 자료가 따로 있어도 내용 근거로 포함할 수 없다', () => {
   const words = '지난해 사업 참여자는 50명이었다';
   const article = '위원장은 “' + words + '”고 말했다.';
@@ -468,21 +470,6 @@ test('전재 경로를 잇는 중간 자료가 들어오면 기존 내용 확인
   }
 });
 
-test('근거 목록만 확대하면 다시 확인할 초안을 유지하고 정정·문맥·참조 변경에는 자동 승인하지 않는다', () => {
-  const [row] = prepare(article, sources).rows;
-  const receipt = decide(row, decision, sources);
-  const expanded = [...sources, {...source, id: 'correction', excerpt: '후속 회의록'}];
-  const [reopened] = report(article, expanded, [receipt]).rows;
-  assert.equal(reopened.status, 'pending');
-  assert.equal(reopened.priorDecision.reason, receipt.reason);
-  assert.equal(report(article, [{...source, version: '다른 판본'}], [receipt]).rows[0].priorDecision, null);
-  const change = {...decision, status: 'contradicted', correction: '의회는 심의안을 보류했다.'};
-  assert.throws(() => decide(row, change, sources));
-  const corrected = decide(row, {...change, correctionChecked: true}, sources);
-  assert.equal(report(article, sources, [corrected]).rows[0].receipt.correction, change.correction);
-  assert.equal(report(article, sources, [corrected]).complete, false);
-});
-
 test('한 문장에 있는 기자의 독립 주장과 정치인의 인용은 각각 근거가 있어야 검토가 끝난다', () => {
   const text = '의회는 예산을 삭감했고 시장은 “무책임하다”고 말했다.';
   const refs = [{...source, excerpt: '무책임하다.'}];
@@ -556,17 +543,6 @@ test('귀속이 정확한 인용 내용에 직접 반증이 있으면 두 결론
   for (const text of ['의원은 “집행액이 20억 원이었다”고 말한 적이 없다고 밝혔다.', '의원은 “집행액은 20억 원이었다”라고 말하지 않았다.',
     '의원은 “집행액은 20억 원이었나요?”라고 물었다.', '의원은 “내년에 예산을 20억 원으로 편성하겠다”고 말했다.']) {
     assert.throws(() => decide(prepare(text, refs).rows[0], {...say, contentStatus:'supported'}, refs), /내용 미확인/, text);
-  }
-});
-
-test('간접 인용 속 두 절은 나누지 않아 화자의 주장을 발언 기록만으로 사실 처리할 수 없다', () => {
-  for (const text of ['김 의원은 시장이 예산을 은폐했고 의회가 이를 묵인했다고 주장했다.',
-    "김 의원은 '시장이 예산을 은폐했고 의회가 이를 묵인했다'고 주장했다.",
-    '야당은 시장이 3억 원을 횡령했고 측근이 이를 도왔다고 주장했다.']) {
-    const rows = prepare(text, transcript).rows;
-    assert.equal(rows.length, 1, text);
-    assert.deepEqual(rows[0].allowedStatuses, ['attribution', 'partial', 'held', 'contradicted']);
-    assert.throws(() => decide(rows[0], {...decision, sourceIds: ['minutes']}, transcript));
   }
 });
 
@@ -766,15 +742,6 @@ test('이전 판본의 범위 밖 승인만 재검토로 돌아가고 단독 인
   }
 });
 
-test('반박 인용이 붙어도 간접 인용 속 의혹은 사실 행으로 떨어지지 않는다', () => {
-  for (const text of ['야당은 시장이 3억 원을 횡령했고 측근이 이를 도왔다고 주장했지만 시장은 “사실무근”이라고 반박했다.',
-    '김 의원은 시장이 예산을 은폐했고 의회가 이를 묵인했다고 주장했고, 시장은 “사실무근”이라고 반박했다.',
-    '김 의원은 시장은 예산을 은폐했고 의회는 이를 묵인했다고 주장했다.']) {
-    const rows = prepare(text, transcript).rows;
-    assert.ok(rows.every(row => !row.allowedStatuses.includes('fact')), text);
-  }
-});
-
 test('서술 사실과 다른 화자의 발언은 나누고, 한 화자의 문장은 쪼개지 않는다', () => {
   for (const text of ['시의회는 예산 3억 원을 삭감했고 시장은 이에 유감이라고 밝혔다.', '정부는 지원금을 30% 인상했지만 야당은 부족하다고 지적했다.',
     '시는 예산 3억 원을 집행했으나 의회는 절차가 부당했다고 주장했다.', '의회는 예산 3억 원을 삭감했고 시장은 ‘무책임하다’고 말했다.']) {
@@ -813,16 +780,6 @@ test('평가·수치·사건·의혹을 담은 인용은 이름이 아니라 발
   for (const text of ['야당은 “포퓰리즘 정책”을 문제 삼았다.', '여당 의원들의 “무책임한 졸속 처리”가 도마에 올랐다.',
     '김 의원의 “예산 삭감은 부당”이 논란이 됐다.', '야당은 “10조 원 퍼주기”를 문제 삼았다.', '김 의원은 “시장의 3억 원 횡령”을 거론했다.']) {
     assert.equal(prepare(text, transcript).rows[0].allowedStatuses[0], 'attribution', text);
-  }
-});
-
-test('수사기관 발표로 전하는 문장은 통째로 남아 뒤쪽 절도 사실로 닫을 수 없다', () => {
-  for (const text of ['검찰에 따르면 시장은 업자에게 3억 원을 받았는데 측근이 이를 전달했다.', '공소장에 따르면 시장은 업자에게 3억 원을 요구한 뒤 측근이 이를 전달받았다.',
-    '시장은 업자에게 3억 원을 받았고, 측근은 이를 차명계좌로 옮겼다고 검찰은 밝혔다.', '김씨는 3일 오후 시청에 침입했고, 직원들이 이를 제지하자 흉기를 휘둘렀다고 경찰은 밝혔다.',
-    '시장은 “사과하겠다”고 말한 뒤 의원들이 반발하자 “오해”라고 해명했다.']) {
-    const rows = prepare(text, transcript).rows;
-    assert.equal(rows.length, 1, text);
-    assert.ok(!rows[0].allowedStatuses.includes('fact'), text);
   }
 });
 

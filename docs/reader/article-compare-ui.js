@@ -92,6 +92,9 @@
       note((s.demo ? '연습 기록 · ' : '') + '기사 구간 ' + s.rows.length + '개 · 편향 기준 ' + s.assessment.bias.assessed + '/4개 평가'));
     if (s.stale) preview.append(note('현재 기사와 일치하지 않는 이전 평가가 제외되었습니다.'));
     if (s.sourceDraftPending) preview.append(note('원자료 입력 초안이 있습니다. 비교에는 등록된 자료만 사용합니다.'));
+    const marked = [['구간', markedRows(s).length], ['편향 기준', markedRatings(s).length]].filter(([, count]) => count);
+    if (marked.length) preview.append(note('자료 변경 뒤 다시 보기 · ' + marked.map(([name, count]) => name + ' ' + count + '개').join(' · ') +
+      '. 판정과 단계는 그대로 비교합니다.'));
   }
   async function readJson(file) {
     const raw = typeof file.text === 'function' ? await file.text() : await new Promise((resolve, reject) => {
@@ -157,6 +160,28 @@
     }
     return reference;
   }
+  // The verdict holds, and the editor has not looked at it again since the source list changed.
+  const markedRows = snapshot => snapshot.rows.filter(row => row.sourcesChanged);
+  const markedRatings = snapshot => snapshot.assessment.saved?.sourcesChanged ?? [];
+  function sourceMark(snapshot, rowId) {
+    return snapshot.rows.some(row => row.id === rowId && row.sourcesChanged)
+      ? element('p', '자료 변경 뒤 다시 보기 · 판단을 기록한 뒤 원자료 목록이 달라졌습니다.', 'warn') : '';
+  }
+  // Rows on which both editors agree are listed nowhere else, so every mark has its place here.
+  function markedDetails(sides) {
+    const marked = sides.filter(([, snapshot]) => markedRows(snapshot).length);
+    if (!marked.length) return null;
+    const list = detail('자료 변경 뒤 다시 볼 구간 · ' + marked.map(([name, snapshot]) => name + ' ' + markedRows(snapshot).length + '개').join(' · '));
+    list.append(note('판단을 기록한 뒤 원자료를 더하거나 고치거나 뺀 구간입니다. 판정은 집계에 그대로 들어 있습니다. 기사 팩트체크 화면에서 달라진 자료가 판단에 영향을 주는지 보고 ‘다시 봤음’을 누르면 표시가 없어집니다.'));
+    for (const [name, snapshot] of marked) {
+      const items = element('ul');
+      snapshot.rows.forEach((row, index) => {
+        if (row.sourcesChanged) items.append(element('li', '구간 ' + (index + 1) + ' · ' + snapshot.assessment.accuracy.rows[index].label + ' · ' + row.text));
+      });
+      list.append(element('h4', name), items);
+    }
+    return list;
+  }
   function ratingPassage(snapshot, label, quote, rowId) {
     const {article, rows} = snapshot;
     let first = -1, last = -1, start;
@@ -197,10 +222,12 @@
     passage.append(context);
     return passage;
   }
-  function ratingEvidence(s, r, name) {
+  function ratingEvidence(s, id, name) {
+    const r = s.assessment.bias.items.find(item => item.id === id).rating;
     const div = element('div');
     div.append(element('h4', name + ' · ' + level(r?.level)));
     if (!r) { div.append(note('저장된 단계가 없습니다.')); return div; }
+    if (markedRatings(s).includes(id)) div.append(element('p', '자료 변경 뒤 다시 보기 · 이 단계를 저장한 뒤 원자료 목록이 달라졌습니다.', 'warn'));
     if (r.quote) div.append(ratingPassage(s, '기사 구절', r.quote, r.rowId));
     if (r.compareQuote) div.append(ratingPassage(s, '기사의 비교 구절', r.compareQuote, r.compareRowId));
     if (r.sourceQuote) div.append(sourceReference(s, r.sourceId, r.compareSourceQuote ? '첫 구절의 원자료' : '원자료'), element('blockquote', r.sourceQuote));
@@ -276,7 +303,7 @@
         : 'A ' + level(d.left) + ' / B ' + level(d.right);
       const item = detail(d.title + ' · ' + comparison);
       const pair = element('div', null, 'pair');
-      pair.append(ratingEvidence(snapshots[0], d.leftRating, labels[0]), ratingEvidence(snapshots[1], d.rightRating, labels[1]));
+      pair.append(ratingEvidence(snapshots[0], d.id, labels[0]), ratingEvidence(snapshots[1], d.id, labels[1]));
       item.append(pair);
       panel.append(item);
     }
@@ -295,7 +322,7 @@
       ['판정 완료율', a => ratio(a.reviewed, a.total, a.coveragePct)],
       ['근거 충돌 / 미결', a => a.contradicted + '개 / ' + a.unresolved + '개'],
       ['인용 속 사실 주장 충돌 (핵심 중)', a => a.quotedConflict + '개 (핵심 ' + a.coreQuotedConflict.length + '개)'],
-      ['의견·평가로 분모 제외', a => a.excluded + '개'],
+      ['의견·평가이거나 확인할 주장이 없어 분모 제외', a => a.excluded + '개' + (a.noClaimCount ? ' (확인할 주장 없음 ' + a.noClaimCount + '개)' : '')],
       ['핵심 주장 충돌 / 미결', a => a.coreRowIds.length ? a.coreContradicted.length + '개 / ' + a.coreUnresolved.length + '개' : '핵심 미지정']
     ];
     for (const [title, format] of indicators) {
@@ -304,6 +331,8 @@
       row.append(heading, element('td', format(c.accuracy.left)), element('td', format(c.accuracy.right)));
     }
     panel.append(table);
+    const marks = markedDetails(snapshots.map((snapshot, index) => [names()[index], snapshot]));
+    if (marks) panel.append(marks);
     if (c.accuracy.left.quotedConflict || c.accuracy.right.quotedConflict) {
       panel.append(note('발언 귀속을 확인하고 그 내용의 반증까지 기록한 구간은 판정 완료율에 포함하고, 기사 서술의 근거 지지율에서는 제외합니다.'));
       if (c.mode === 'revision') return panel; // Both versions' quoted conflicts have a paired detail below.
@@ -331,9 +360,10 @@
     const r = snapshot.rows.find(item => item.id === rowId)?.receipt;
     const div = element('div');
     if (!r) return div;
+    div.append(sourceMark(snapshot, rowId));
     if (r.reason) div.append(element('p', '판단 이유 · ' + r.reason));
     if (r.correction) div.append(note('근거와 대조한 정정 문구'), element('blockquote', r.correction));
-    for (const sourceId of r.sourceIds || []) appendSource(div, snapshot, sourceId, r.status === 'attribution' ? '원발언' : '원자료');
+    for (const sourceId of r.sourceIds || []) appendSource(div, snapshot, sourceId, window.JournalArticleCompare.citesSpeech(r) ? '원발언' : '원자료');
     if (r.contentClaim) div.append(note('내용을 대조한 인용 구간'), element('blockquote', r.contentClaim));
     if (r.contentReason) div.append(element('p', '발언 내용 판단 · ' + r.contentReason));
     for (const id of r.contentSourceIds || []) appendSource(div, snapshot, id, '내용 근거');
@@ -442,11 +472,13 @@
     const f = c.facts;
     const panel = section('사실 판정 일치도');
     panel.append(card('같은 범위와 판정으로 확인', f.agreement, '두 사람 모두 지지·충돌을 판정한 구간 (인용 속 사실 주장 포함)'),
-      note('전체 ' + f.total + '개 · 한쪽 이상 미결 ' + f.unresolved + '개 · 한쪽 이상 분모 제외 ' + f.excluded + '개 (두 집계는 겹칠 수 있습니다.)'));
+      note('전체 ' + f.total + '개 · 한쪽 이상 미결 ' + f.unresolved + '개 · 한쪽 이상 의견·평가 또는 확인할 주장 없음으로 분모 제외 ' + f.excluded + '개 (두 집계는 겹칠 수 있습니다.)'));
     const shared = '양쪽에 동일한 판정 기록 · ' + f.sharedReceipts.length + '/' + f.agreement.denominator + '개';
     if (f.sharedReceipts.length) {
       const list = detail(shared);
-      list.append(note('두 작업 파일에 구절·판정·근거·기록 시각이 모두 같은 저장 기록이 있습니다.'));
+      list.append(note('두 작업 파일에 구절·판정·근거·이유가 모두 같은 기록이 있습니다. 다른 사람의 기록을 복사해 ‘다시 봤음’을 누르면 기록 시각만 바뀌므로 시각은 비교하지 않습니다. 따로 판단했더라도 이유까지 똑같이 적었다면 여기에 들어갑니다.'));
+      const retimed = f.sharedReceipts.filter(row => !row.sameChecksum).length;
+      if (retimed) list.append(note('이 가운데 ' + retimed + '개는 기록한 때가 서로 다릅니다.'));
       for (const row of f.sharedReceipts) list.append(element('blockquote', row.text));
       const a = f.distinctAgreement;
       panel.append(list, note('동일 기록을 제외한 사실 판정 일치율 ' + ratio(a.numerator, a.denominator, a.pct)));
@@ -463,6 +495,7 @@
         const scope = i ? row.rightScope : row.leftScope;
         if (scope && scope !== row.text) side.append(note('확인 범위 · ' + scope));
         if (compareSources) {
+          side.append(sourceMark(snapshots[i], row.rowId));
           for (const diff of row.differentSources) {
             const ids = i ? diff.right : diff.left;
             if (!ids.length) side.append(note(labels[diff.role] + ' · 이 편집자만 선택한 자료 없음'));
@@ -753,6 +786,9 @@
         panel.append(group);
       }
     }
+    const marks = markedDetails(editors.flatMap((editor, i) =>
+      editor.snapshots.map((snapshot, j) => [editorNames[i] + (j ? ' 수정본' : ' 원본'), snapshot])));
+    if (marks) panel.append(marks);
     return panel;
   }
   const editorNames = ['첫 편집자', '둘째 편집자'];
@@ -799,8 +835,7 @@
       const column = element('div');
       column.append(element('h4', editorNames[i]));
       editor.snapshots.forEach((snapshot, j) => {
-        const rating = snapshot.assessment.bias.items.find(d => d.id === dimension.id).rating;
-        column.append(ratingEvidence(snapshot, rating, j ? '수정 후' : '수정 전'));
+        column.append(ratingEvidence(snapshot, dimension.id, j ? '수정 후' : '수정 전'));
       });
       pair.append(column);
     });
@@ -819,8 +854,7 @@
     const columns = element('div', null, 'pair');
     for (const [i, editor] of editors.entries()) {
       const snapshot = editor.snapshots[index];
-      const rating = snapshot.assessment.bias.items.find(item => item.id === dimension.id).rating;
-      columns.append(ratingEvidence(snapshot, rating, editorNames[i]));
+      columns.append(ratingEvidence(snapshot, dimension.id, editorNames[i]));
     }
     row.append(columns);
     return row;
@@ -965,7 +999,7 @@
       actions.append(save);
     }
     actions.append(series);
-    panel.append(actions, note('집계용 요약에는 편향 점수, 구절별 사실 판정과 충돌 표시, 원본과 수정본의 대응 구절 번호, 판본·원자료 식별값이 담깁니다. 기사 구절과 근거는 원래 작업 파일에 보관됩니다.'));
+    panel.append(actions, note('집계용 요약에는 편향 점수, 구절별 사실 판정과 충돌 표시, 자료 변경 뒤 다시 볼 구절 수, 원본과 수정본의 대응 구절 번호, 판본·원자료 식별값이 담깁니다. 기사 구절과 근거는 원래 작업 파일에 보관됩니다.'));
     if (joint.improved.numerator) {
       const counts = citationCheck.counts, box = section('개선 판정을 뒷받침한 인용 대조');
       box.id = 'joint-bias-citations';

@@ -33,9 +33,14 @@
     return {dimensions, bias};
   }
 
+  // The first sources of these verdicts show that something was said. Content sources show whether it is true.
+  function citesSpeech(receipt) {
+    return receipt.status === 'attribution' || receipt.reportedFactChecked === true;
+  }
+
   function sourceRoles(receipt, keyById) {
     const refs = ids => new Map((ids ?? []).map(id => [keyById.get(id), id]));
-    const speech = receipt.status === 'attribution';
+    const speech = citesSpeech(receipt);
     return {source:refs(speech ? [] : receipt.sourceIds), speech:refs(speech ? receipt.sourceIds : []),
       content:refs(receipt.contentSourceIds)};
   }
@@ -73,8 +78,11 @@
       const limitedAgreement = sameJudgment === true && a.category === 'supported' && !fullySupported(a, leftRow);
       // A copied exclusion cannot remove a passage from the independent review denominator.
       // Partial, held and unchecked decisions stay unresolved even if their receipts match.
+      // A verdict signed again for a longer source list is still the copied one.
       const sameReceipt = a.category !== 'unresolved' && b.category !== 'unresolved' &&
-        !!receipt?.checksum && receipt.checksum === rightRow.receipt?.checksum;
+        workspace.sameRecord(receipt, rightRow.receipt);
+      const sameChecksum = sameReceipt && receipt.checksum === rightRow.receipt.checksum;
+      const exclusionDiffers = a.category === 'excluded' && b.category === 'excluded' && a.label !== b.label;
       const openScopeDifference = a.category === 'unresolved' && b.category === 'unresolved' && !sameScope
         && !!leftRow.receipt && !!rightRow.receipt && !leftRow.draftPending && !rightRow.draftPending;
       const differentSources = [];
@@ -86,7 +94,8 @@
           if (left.length || right.length) differentSources.push({role, left, right});
         }
       }
-      return {rowId: a.rowId, text: leftRow.text, left: a.category, right: b.category, openScopeDifference,
+      return {rowId: a.rowId, text: leftRow.text, left: a.category, right: b.category, openScopeDifference, exclusionDiffers,
+        sameChecksum, marked: leftRow.sourcesChanged === true || rightRow.sourcesChanged === true,
         leftLabel: a.label, rightLabel: b.label, leftScope: a.scope, rightScope: b.scope, sameJudgment, sameReceipt, limitedAgreement,
         coreLeft: leftCore.has(a.rowId), coreRight: rightCore.has(a.rowId), differentSources};
     });
@@ -100,7 +109,7 @@
       unresolved: rows.filter(r => r.left === 'unresolved' || r.right === 'unresolved').length,
       excluded: rows.filter(r => r.left === 'excluded' || r.right === 'excluded').length,
       bothExcluded: rows.filter(r => r.left === 'excluded' && r.right === 'excluded').length,
-      disagreements: rows.filter(r => r.sameJudgment === false || r.left !== r.right || r.openScopeDifference),
+      disagreements: rows.filter(r => r.sameJudgment === false || r.left !== r.right || r.openScopeDifference || r.exclusionDiffers),
       evidenceCompared, evidenceDifferences: rows.filter(r => r.differentSources.length),
       coreDifferences: rows.filter(r => r.coreLeft !== r.coreRight)
     };
@@ -329,7 +338,7 @@
     return result;
   }
 
-  const api = Object.freeze({compare, matchRevisionRows});
+  const api = Object.freeze({compare, matchRevisionRows, citesSpeech});
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.JournalArticleCompare = api;
 })(globalThis);

@@ -3,7 +3,7 @@
   'use strict';
   const states = {retained:'유지 확인', changed:'내용 변경', notFound:'대응 구절을 찾지 못함', open:'검토 중'};
   const outcomes = {supported:'구절 전체 지지', limited:'일부만 지지', contradicted:'기사 서술 반박',
-    quotedConflict:'인용 속 사실 주장 반박', disputed:'두 판정 불일치', pending:'미결', excluded:'두 사람 모두 의견', shared:'동일한 판정 기록'};
+    quotedConflict:'인용 속 사실 주장 반박', disputed:'두 판정 불일치', pending:'미결', excluded:'두 사람 모두 의견이거나 확인할 주장 없음', shared:'동일한 판정 기록'};
   let mounted = 0;
 
   function mount({container, record, editors, notes = [], contextForm, correctionForm, onSave, decisionEvidence}) {

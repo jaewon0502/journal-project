@@ -1,0 +1,99 @@
+{
+  "format": "journal-local-factcheck-v1",
+  "article": "도서관은 새 열람실을 열었다. 이용자는 하루 80명이다.",
+  "sources": [
+    {
+      "id": "source-1",
+      "title": "가상 이용 대장",
+      "url": "https://library.example/log",
+      "locator": "2쪽",
+      "version": "12월 확정본",
+      "excerpt": "하루 이용자 80명. 새 열람실 개관."
+    },
+    {
+      "id": "source-2",
+      "title": "가상 운영 계획",
+      "url": "https://library.example/plan",
+      "locator": "5쪽",
+      "version": "12월 확정본",
+      "excerpt": "열람실은 평일에만 연다."
+    }
+  ],
+  "receipts": [
+    {
+      "protocol": "journal-review/1",
+      "rowId": "unit-17",
+      "articleBinding": "86cc53abc8900126e73a583b9e168b56a4e90cf59b5a56fb2f79cad77bd538e5",
+      "binding": "388fe5df280ce9020efecebb3abcafa6c0728416455dffe728c6fed2394f796f",
+      "references": "e284e45a15aa650e755e775642e8b12193808424c85733b854076cffa6e552e8",
+      "recordedAt": "2026-12-20T01:02:03.004Z",
+      "status": "fact",
+      "sourceIds": [
+        "source-1"
+      ],
+      "reason": "대장의 하루 이용자 수와 같다.",
+      "acknowledged": true,
+      "checksum": "7eb7b60cc0ac7616cd04fe05e226da7080689dbd1634ca39756be69371b6d1d1"
+    }
+  ],
+  "demo": true,
+  "articleAssessment": {
+    "version": "journal-article-rubric-v1",
+    "binding": "[\"journal-article-rubric-v1\",[[\"unit-0\",\"1b373fc450e75847c950a3b19aea761c3397379776eec2e9325adc24382712b7\",\"pending\",null,false],[\"unit-17\",\"bd6f5806a77f74bad7c81bdf558f99af21c5419a62ca2464ee365d7755f4ce82\",\"pending\",null,false]]]",
+    "coreBinding": "[\"journal-article-rubric-v1\",[[\"unit-0\",\"3c991ff9e210cc2f46922eaa18b7f5cba32bf79abb818a53f0de3970fa986c81\"],[\"unit-17\",\"86cc53abc8900126e73a583b9e168b56a4e90cf59b5a56fb2f79cad77bd538e5\"]]]",
+    "coreRowIds": [
+      "unit-0"
+    ],
+    "ratings": {
+      "wording": {
+        "level": 0,
+        "rowId": "unit-17",
+        "quote": "이용자는 하루 80명",
+        "sourceId": "source-1",
+        "sourceQuote": "하루 이용자 80명",
+        "reason": "대장의 숫자를 그대로 옮겼다.",
+        "impact": "",
+        "compareQuote": "",
+        "compareRowId": "",
+        "direction": ""
+      }
+    }
+  },
+  "articleAssessmentDraft": {
+    "binding": "[\"journal-article-rubric-v1\",[[\"unit-0\",\"1b373fc450e75847c950a3b19aea761c3397379776eec2e9325adc24382712b7\",\"pending\",null,false],[\"unit-17\",\"bd6f5806a77f74bad7c81bdf558f99af21c5419a62ca2464ee365d7755f4ce82\",\"pending\",null,false]]]",
+    "activeId": "omission",
+    "entries": {
+      "omission": {
+        "level": "1",
+        "rowId": "unit-0",
+        "quote": "새 열람실을 열었다",
+        "sourceId": "source-2",
+        "sourceQuote": "평일에만 연다",
+        "compareRowId": "",
+        "compareQuote": "",
+        "compareSourceId": "",
+        "compareSourceQuote": "",
+        "reason": "휴일에 닫는다는 조건이 빠졌다.",
+        "impact": "",
+        "direction": ""
+      }
+    }
+  },
+  "articleDraft": "도서관은 새 열람실을 열었다. 이용자는 하루 80명이다.",
+  "rowFilter": "open",
+  "rowDrafts": [],
+  "currentId": "unit-0",
+  "sourceDraft": {
+    "id": null,
+    "prefillId": null,
+    "fields": {
+      "title": "",
+      "url": "",
+      "locator": "",
+      "excerpt": "",
+      "version": "",
+      "originUrl": "",
+      "pdfPage": ""
+    }
+  }
+}

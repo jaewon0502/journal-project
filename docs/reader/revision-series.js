@@ -113,6 +113,8 @@
     if (version >= 9) keys.push('biasEvidenceSha256');
     const hasPriorIds = version >= 8 && Object.hasOwn(record, 'priorReviewIds');
     if (hasPriorIds) keys.push('priorReviewIds');
+    const hasMarks = version >= 9 && Object.hasOwn(record, 'sourcesChanged');
+    if (hasMarks) keys.push('sourcesChanged');
     if (![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(version) || !exactKeys(record, keys) || record.format !== format || typeof record.demo !== 'boolean') {
       throw new Error('기사별 공동 판정 기록의 형식과 버전을 확인하세요.');
     }
@@ -150,6 +152,15 @@
       if (!isDigest(record.biasEvidenceSha256)) throw new Error('편향 판단에 인용한 근거의 SHA-256 식별값을 확인하세요.');
       result.biasEvidenceSha256 = record.biasEvidenceSha256;
     }
+    if (hasMarks) {
+      const {before, after} = record.sourcesChanged ?? {};
+      const valid = (count, rows) => Number.isInteger(count) && count >= 0 && count <= rows.length;
+      if (!exactKeys(record.sourcesChanged, ['before', 'after']) || !valid(before, result.facts.before) ||
+          !valid(after, result.facts.after) || before + after === 0) {
+        throw new Error('자료 변경 뒤 다시 볼 구절 수를 확인하세요.');
+      }
+      result.sourcesChanged = {before, after};
+    }
     if (hasPriorIds) {
       let previous = 0;
       if (!Array.isArray(record.priorReviewIds) || !record.priorReviewIds.length) throw new Error('이전 요약 식별값 배열을 확인하세요.');
@@ -173,6 +184,7 @@
 
   // Only the global editor order is interchangeable. Preserve the before/after
   // roles, each editor's complete rating profile, and fact observations in passage order.
+  // Marks stay out: looking at the sources again changes no judgment and no link.
   function reviewId(input, version = input?.version) {
     const record = readRecord(input);
     if (![2, 3, 4, 5, 6, 7, 8, 9].includes(version) || version > record.version) throw new Error('구절별 검토 상태가 담긴 기사 요약으로 근거를 다시 여세요.');
@@ -186,6 +198,8 @@
     }
     return engine.digestValue(fields);
   }
+
+  const marksOf = record => record.sourcesChanged ?? {before: 0, after: 0};
 
   function recordError(recordIndexes, message) {
     const positions = recordIndexes.map(index => (index + 1) + '번째').join('와 ');
@@ -246,6 +260,11 @@
           if (!replay && prior.version >= 4 && record.version >= 4 && JSON.stringify(prior.factContext) !== JSON.stringify(record.factContext)) {
             throw recordError([previous.index, index], '같은 기사 판본의 핵심 주장 표시 또는 전체 구절 대응이 다릅니다. 집계할 기록 하나만 선택하세요.');
           }
+          if (prior.version >= 9 && record.version >= 9) {
+            // A mark goes away when the editor looks again, so the copy without it is the later one.
+            const marks = marksOf(record);
+            previous.marks = {before: Math.min(previous.marks.before, marks.before), after: Math.min(previous.marks.after, marks.after)};
+          }
           if (record.version > prior.version) {
             previous.index = index;
             previous.record = record;
@@ -256,14 +275,14 @@
         }
         throw recordError([previous.index, index], '기사 판본이 겹치지만 수정 순서, 원자료 또는 판정이 다릅니다. 집계할 기록 하나만 선택하세요.');
       }
-      const entry = {index, record, firstIndex:index};
+      const entry = {index, record, firstIndex:index, marks:marksOf(record)};
       byManuscript.set(before.articleSha256, entry);
       byManuscript.set(after.articleSha256, entry);
       entries.push(entry);
     }
     entries.sort((a, b) => a.firstIndex - b.firstIndex);
     const unique = entries.map(entry => entry.record);
-    const articles = unique.map(r => ({before: r.before, after: r.after, matchVersion: r.version,
+    const articles = entries.map(({record: r, marks}) => ({before: r.before, after: r.after, matchVersion: r.version, sourcesChanged: marks,
       sourceChanged: r.before.sourcesSha256 !== r.after.sourcesSha256, ...summarizeScores(r.dimensions),
       facts: r.facts ? {before: factReview.summarize(r.facts.before), after: factReview.summarize(r.facts.after)} : null,
       coreContextReview: r.factContext ? factReview.coreContextReview(r.facts, r.factContext) : null,

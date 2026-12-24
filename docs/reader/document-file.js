@@ -8,6 +8,8 @@
   const pdfInput = byId('document-pdf');
   const pdfPanel = byId('document-pdf-panel');
   const status = byId('document-file-status');
+  // The timed studies keep the messages that they were measured with.
+  const MEASURED = /[?&](?:field|study)=1(?:&|$)/u.test(root.location?.search ?? '');
   let current = null;
   let web = null;
   let pdfUrl = '';
@@ -24,6 +26,38 @@
     });
   }
 
+  const line = value => typeof value === 'string' && !/\p{Cc}/u.test(value);
+  const areNotes = notes => Array.isArray(notes) && notes.every(note => line(note) && note.trim());
+  // A direction override in one of these would print the rest of the status, cautions included, backwards.
+  const plain = value => value.replace(/[\u202A-\u202E\u2066-\u2069]/gu, '').trim();
+  const shown = name => MEASURED ? name : plain(name);
+
+  // One text made from a statute or a Hangul document, with the details its source states.
+  function parseDocument(file) {
+    const date = value => {
+      if (value === '') return true;
+      const day = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(value) ? new Date(value + 'T00:00:00Z') : NaN;
+      return Number.isFinite(+day) && day.toISOString().slice(0, 10) === value;
+    };
+    const address = value => {
+      if (value === '') return true;
+      try {
+        const url = new URL(value);
+        return line(value) && /^https?:$/u.test(url.protocol) && !url.username && !url.password;
+      } catch { return false; }
+    };
+    const {kind, name, sha256, extractor, source, notes, text} = file;
+    if (!['law', 'hwp', 'hwpx'].includes(kind) || !line(name) || !name.trim() || !line(extractor) || !extractor.trim() ||
+        typeof sha256 !== 'string' || !(kind === 'law' ? sha256 === '' : /^[0-9a-f]{64}$/u.test(sha256)) ||
+        !line(source?.title) || !line(source.version) || !address(source.url) || !date(source.published) || !date(source.modified) ||
+        !areNotes(notes) ||
+        typeof text !== 'string' || text.includes('\u0000'))
+      throw new Error('한글 문서·법령 검색 파일의 형식이 올바르지 않습니다. 파일을 다시 만들어 여세요.');
+    if (!text.trim()) throw new Error('검색 파일에 읽을 수 있는 본문이 없습니다.');
+    return {text, document:null, web:{kind, name:plain(name), sha256, extractor:plain(extractor), notes:notes.map(plain),
+      title:plain(source.title), url:source.url, published:source.published, modified:source.modified, version:plain(source.version)}};
+  }
+
   function parseSource(name, raw) {
     if (/\.txt$/iu.test(name)) {
       if (!raw.trim() || raw.includes('\u0000'))
@@ -31,12 +65,16 @@
       return {text:raw, document:null};
     }
     if (/\.html?$/iu.test(name)) return root.JournalWebDocument.parse(raw);
-    if (!/\.json$/iu.test(name)) throw new Error('TXT 또는 PDF에서 만든 검색 파일(.json), 저장한 웹문서(.html)를 선택하세요.');
+    if (!/\.json$/iu.test(name)) throw new Error('저장한 웹문서(.html), 텍스트(.txt), PDF·한글 문서·법령에서 만든 검색 파일(.json) 가운데 하나를 선택하세요.');
     let file;
     try { file = JSON.parse(raw.replace(/^\uFEFF/u, '')); } catch { /* handled below */ }
-    if (file?.format !== 'journal-pdf-text-v1' || typeof file.pdfName !== 'string' || !file.pdfName.trim() ||
+    if (file?.format === 'journal-document-text-v1') return parseDocument(file);
+    if (file?.format !== 'journal-pdf-text-v1') throw new Error('PDF·한글 문서·법령에서 만든 검색 파일인지 확인하세요.');
+    const notes = MEASURED ? [] : file.notes ?? [];
+    if (typeof file.pdfName !== 'string' || !file.pdfName.trim() ||
         typeof file.pdfSha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(file.pdfSha256) ||
-        !Array.isArray(file.pages) || !file.pages.every(page => typeof page === 'string' && !/[\f\u0000]/u.test(page)))
+        !Array.isArray(file.pages) || !file.pages.every(page => typeof page === 'string' && !/[\f\u0000]/u.test(page)) ||
+        !areNotes(notes))
       throw new Error('PDF 검색 파일 형식을 확인하세요.');
     const paragraphs = [];
     file.pages.forEach((page, index) => {
@@ -45,7 +83,10 @@
       }
     });
     if (!paragraphs.length) throw new Error('검색 파일에 읽을 수 있는 본문이 없습니다.');
-    return {text:file.pages.join('\n\f\n'), document:{name:file.pdfName, hash:file.pdfSha256, count:file.pages.length, paragraphs}};
+    // Readers place lines and columns differently. Files made before this field existed lack it.
+    const extractor = typeof file.extractor === 'string' ? shown(file.extractor).trim() : '';
+    return {text:file.pages.join('\n\f\n'), document:{name:shown(file.pdfName), hash:file.pdfSha256, count:file.pages.length, paragraphs, extractor,
+      notes:notes.map(plain)}};
   }
 
   function updatePage(slot) {
@@ -109,7 +150,8 @@
       if (request !== sourceRequest) return;
       // Textarea values use LF even when a TXT or a JSON page contains CRLF.
       const sameText = body.value === source.text.replace(/\r\n?/gu, '\n');
-      if (sameText && current?.hash === source.document?.hash && JSON.stringify(web) === JSON.stringify(source.web || null)) {
+      const origin = (pdf, page) => JSON.stringify([pdf?.hash, pdf?.notes, page || null]);
+      if (sameText && origin(current, web) === origin(source.document, source.web)) {
         status.textContent = pdfUrl ? '같은 검색 파일입니다. 원본 PDF 연결을 유지했습니다.'
           : '이미 불러온 본문입니다. 현재 검색 결과를 유지했습니다.';
         return;
@@ -120,13 +162,21 @@
       current = source.document;
       web = source.web || null;
       pdfPanel.hidden = !current;
-      status.textContent = current ? current.name + ' · PDF ' + current.count + '쪽을 불러왔습니다. 같은 원본 PDF를 연결하면 후보가 있는 쪽을 열 수 있습니다.'
-        : file.name + ' 본문을 불러왔습니다.';
+      status.textContent = current ? current.name + ' · PDF ' + current.count + '쪽을 불러왔습니다.' + (current.extractor && ' 추출 도구는 ' + current.extractor + '입니다.') + ' 같은 원본 PDF를 연결하면 후보가 있는 쪽을 열 수 있습니다.' + current.notes.map(note => ' ' + note).join('')
+        : (web?.name || shown(file.name)) + ' 본문을 불러왔습니다.';
       if (web) {
-        const details = ['게시 ' + (web.published || '확인 필요'), '수정 ' + (web.modified || '확인 필요')];
+        const details = web.version ? [web.version] : ['게시 ' + (web.published || '확인 필요'), '수정 ' + (web.modified || '확인 필요')];
+        if (web.extractor) status.textContent += ' 추출 도구는 ' + web.extractor + '입니다.';
+        if (web.short) details.push('본문이 짧습니다. 유료 기사이거나 일부만 저장된 페이지일 수 있으니 원문과 대조하세요.');
         if (web.dateUncertain) details.push('날짜 표시가 다르거나 형식을 확인할 수 없습니다.');
         if (web.urlUncertain) details.push('문서 주소를 원본에서 확인하세요.');
         if (web.tables) details.push('표는 제외했습니다. 필요한 표는 머리글과 함께 붙여넣으세요.');
+        if (web.linkBoxes) details.push('본문에 섞인 다른 글 링크 묶음 ' + web.linkBoxes + '개는 뺐습니다.');
+        if (web.corrections) details.push('정정 안내로 보이는 상자 ' + web.corrections + '개는 본문에 넣었습니다.');
+        if (web.asides) details.push('상자 ' + web.asides + '개는 본문에서 뺐습니다. 정정 안내인지 원문에서 확인하세요.');
+        if (web.unseen) details.push('화면에 보이지 않는 글 ' + web.unseen + '곳은 뺐습니다.');
+        if (web.struck) details.push('취소선이 그어진 글 ' + web.struck + '곳이 본문에 남아 있습니다. 고치기 전 내용인지 원문에서 확인하세요.');
+        if (web.notes) details.push(...web.notes);
         status.textContent += ' ' + details.join(' · ');
       }
     } catch (error) {
@@ -153,7 +203,7 @@
       pdfUrl = next;
       verifiedFile = file;
       for (const slot of document.querySelectorAll('[data-source-physical-page]')) updatePage(slot);
-      status.textContent = file.name + ' 연결 완료 · 검색 후보에서 해당 PDF 쪽을 열 수 있습니다.';
+      status.textContent = shown(file.name) + ' 연결 완료 · 검색 후보에서 해당 PDF 쪽을 열 수 있습니다.';
     } catch (error) {
       if (request === pdfRequest) status.textContent = error.message;
     }

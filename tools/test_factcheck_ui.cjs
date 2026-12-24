@@ -232,7 +232,7 @@ test('발언만 확인한 기사의 공유본은 입력한 기사 주소와 근�
   assert.equal(p.filename(), 'journal-factcheck-share.txt');
   const share = await p.snapshot();
   for (const marker of [scope, '기사 원문 · ' + articleUrl, '1. 발언 귀속 확인', '발언 내용 · 내용 미확인',
-    '근거 일치율 산출 대기 (0/0)', '검증 범위 0% (0/1)', reason, sources[0].excerpt, sources[0].url]) assert.ok(share.includes(marker), marker);
+    '근거 지지율 산출 대기 (0/0)', '판정 완료율 0% (0/1)', reason, sources[0].excerpt, sources[0].url]) assert.ok(share.includes(marker), marker);
   assert.ok(!share.includes(article));
   p.click('export-report');
   const full = await p.snapshot();
@@ -409,7 +409,7 @@ test('과거 재인용 판정을 열면 원발언만 초안에 남고 저장 파
     assert.equal(fresh.reason,old.reason);
     assert.equal(fresh.contentSourceIds,undefined);
     await loadWorkspace(p,{...archived,...extra,receipts:[fresh],sources:[...expanded,{...ledger,id:'amendment',excerpt:'후속 정정 공지'}]});
-    assert.match(p.el('prior-note').textContent,/이전 판단을 초안.+자료 목록이 달라졌습니다/);
+    assert.match(p.el('prior-note').textContent,/자료가 추가되거나 바뀌었습니다.+다시 보세요/);
     assert.doesNotMatch(p.el('prior-note').textContent,/재인용|귀속 판단 이유만/);
     const working = {...cached.data,contentSourceIds:['ledger'],contentReason:'서명한 50명을 셌다.'};
     await loadWorkspace(p,{...archived,...extra,sources:[...archived.sources,ledger],rowDrafts:[{rowId:old.rowId,data:working}]});
@@ -461,8 +461,8 @@ test('참석자 수를 확인해도 기자가 덧붙인 사업비 주장은 결�
   assert.equal(p.el('result-tag').textContent, '추가 확인 필요');
   p.click('export-report');
   const exported = await p.snapshot();
-  assert.match(exported, /근거 일치율 100% \(1\/1\)/);
-  assert.match(exported, /검증 범위 50% \(1\/2\)/);
+  assert.match(exported, /근거 지지율 100% \(1\/1\)/);
+  assert.match(exported, /판정 완료율 50% \(1\/2\)/);
   assert.match(exported, /1\. 미검토\n사업비가 2배 증가한 가운데/);
   assert.match(exported, /내용 근거 · 참석자 명부/);
 });
@@ -490,8 +490,8 @@ test('핵심을 지정하지 않은 기사도 지지율 100%에서 문장 전체
   assert.match(await read(article, scoped), both);
   p.click('export-report');
   const exported = await p.snapshot();
-  assert.match(exported, /근거 일치율 100% \(2\/2\)/);
-  assert.match(exported, /검증 범위 100% \(2\/2\)/);
+  assert.match(exported, /근거 지지율 100% \(2\/2\)/);
+  assert.match(exported, /판정 완료율 100% \(2\/2\)/);
   assert.match(exported, both);
   p.click('export-share-report');
   const share = await p.snapshot();
@@ -531,11 +531,11 @@ test('당시 결산표가 인용 내용과 충돌하면 편집 화면·TXT·재�
   assert.match(p.el('article-rubric').textContent, /핵심 항목 중 1개에서 발언 귀속을 확인/);
   p.click('export-report');
   const report = await p.snapshot();
-  for (const marker of ['근거 일치율 산출 대기 (0/0)', '검증 범위 100% (1/1)', '내용을 대조한 인용 구간 · 지난해 집행액은 20억 원이었다',
+  for (const marker of ['근거 지지율 산출 대기 (0/0)', '판정 완료율 100% (1/1)', '내용을 대조한 인용 구간 · 지난해 집행액은 20억 원이었다',
     '원발언 · 속기록', '내용 근거 · 결산표']) assert.ok(report.includes(marker), marker);
   p.click('export-share-report');
   const share = await p.snapshot();
-  for (const marker of ['근거 일치율 산출 대기 (0/0)', '검증 범위 100% (1/1)', '내용을 대조한 인용 구간 · 구간 안',
+  for (const marker of ['근거 지지율 산출 대기 (0/0)', '판정 완료율 100% (1/1)', '내용을 대조한 인용 구간 · 구간 안',
     '원발언 · 속기록', '내용 근거 · 결산표', '지난해 해당 사업의 실제 집행액 10억 원']) assert.ok(share.includes(marker), marker);
   // The independently registered source excerpt may legitimately repeat the article.
   assert.equal(share.split(article).length - 1, 1);
@@ -680,14 +680,14 @@ test('반복된 제목과 본문을 대조한 위치, 평가 단계와 미결 �
   assert.match(reader.el('article-rubric').textContent, /근거로 채점 1\/4/);
   reader.click('export-report');
   const txt = await reader.snapshot();
-  assert.match(txt, /검증 범위 0% \(0\/2\)/);
+  assert.match(txt, /판정 완료율 0% \(0\/2\)/);
   assert.match(txt, /핵심 구절 · 미확인 · 의회가/);
   assert.match(txt, /0단계/);
   assert.match(txt, /기사 구절 · 구간 1 · 의회가/);
   assert.match(txt, /비교 구절 · 구간 2 · 의회가/);
   reader.click('export-share-report');
   const share = await reader.snapshot();
-  assert.match(share, /검증 범위 0% \(0\/2\)/);
+  assert.match(share, /판정 완료율 0% \(0\/2\)/);
   assert.match(share, /핵심 구절 · 미확인 · 구간 1/);
   assert.match(share, /기사 구절 · 구간 1 · 구간 안 1번째~/);
   assert.match(share, /비교 구절 · 구간 2 · 구간 안 1번째~/);

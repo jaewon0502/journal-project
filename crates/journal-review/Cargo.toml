@@ -1,0 +1,17 @@
+[package]
+name = "journal-review"
+description = "Keeps an editor's verdicts, evidence and article ratings in step with the article text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+journal-source = { path = "../journal-source" }
+serde = { version = "1", features = ["derive"] }
+# Work files keep the key order of their objects, and checksums depend on it.
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+url = "2"
