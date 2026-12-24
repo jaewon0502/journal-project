@@ -3,7 +3,7 @@
 use crate::json::digest;
 use crate::receipt::{PROTOCOL, Receipt, SavedReceipt, restore};
 use crate::segments::segments;
-use crate::source::Catalog;
+use crate::source::{Catalog, Source, source_key};
 use crate::suggest::{Index, SourceMatch, Suggestion, suggest};
 use crate::triage::{Triage, triage};
 use crate::verdict::{ContentStatus, RowStatus, Status};
@@ -41,7 +41,7 @@ pub struct Row {
     /// The passage with its neighbours.
     pub context: String,
     pub article_binding: String,
-    /// A verdict from before the source list changed.
+    /// An earlier verdict that only fills the form.
     pub prior_decision: Option<Receipt>,
     pub binding: String,
     pub source_key: String,
@@ -71,7 +71,7 @@ impl Row {
     fn content_status(&self) -> Option<ContentStatus> {
         self.receipt.as_ref()?.body.judgment.content_status()
     }
-    fn is_unfinished(&self) -> bool {
+    pub(crate) fn is_unfinished(&self) -> bool {
         use Status::{Contradicted, Held, Partial};
         self.content_status() == Some(ContentStatus::Unverified)
             || matches!(self.status, RowStatus::Pending | RowStatus::Decided(Partial | Held | Contradicted))
@@ -79,7 +79,7 @@ impl Row {
 }
 
 /// Whether a mark or a count is left out of the JSON, which then equals that of earlier versions.
-fn is_unset<T: Default + PartialEq>(value: &T) -> bool {
+pub(crate) fn is_unset<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
@@ -114,7 +114,7 @@ pub struct Report {
 }
 
 impl Report {
-    fn new(article: &str, rows: Vec<Row>) -> Self {
+    pub(crate) fn new(article: &str, rows: Vec<Row>) -> Self {
         let count = |status| rows.iter().filter(|row| row.status == RowStatus::Decided(status)).count();
         let content_count = |status| rows.iter().filter(|row| row.content_status() == Some(status)).count();
         let pending_count = rows.iter().filter(|row| row.needs_review).count();
@@ -177,9 +177,42 @@ fn same_paragraph(gap: &str) -> bool {
     !re!(r"\n[ \t]*\n").test(&gap.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
+fn article_key(article: &str) -> String {
+    digest(&(PROTOCOL, article))
+}
+
+/// The sources behind the mark `sources_changed` of a row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MarkedSources {
+    pub cited: Vec<String>,
+    pub uncited: Vec<String>,
+    /// The sources added since the editor signed the verdict. Empty when the list changed in
+    /// another way, too: the receipt holds only the checksum of the list.
+    pub added: Vec<String>,
+}
+
+/// The sources that an editor may want to see again, when the row has the mark.
+pub fn marked_sources(article: &str, catalog: &Catalog, row: &Row) -> Option<MarkedSources> {
+    let receipt = row.receipt.as_ref().filter(|_| row.sources_changed)?;
+    let judgment = &receipt.body.judgment;
+    let ids = |sources: &[Source]| sources.iter().map(|source| source.id.clone()).collect::<Vec<_>>();
+    let (cited, uncited) = ids(catalog.sources())
+        .into_iter()
+        .partition(|id| judgment.source_ids.contains(id) || judgment.content_source_ids().contains(id));
+    let article_key = article_key(article);
+    let signed = |count: &usize| {
+        let scope = digest(&(&article_key, source_key(&catalog.sources()[..*count])));
+        digest(&(&scope, &row.positions)) == receipt.body.binding
+    };
+    // The page adds a source at the end of the list.
+    let before = (0..catalog.sources().len()).rev().find(signed);
+    let added = before.map(|count| ids(&catalog.sources()[count..])).unwrap_or_default();
+    Some(MarkedSources { cited, uncited, added })
+}
+
 /// Split the article into passages, suggest sources and restore the recorded verdicts.
 pub fn prepare(article: &str, catalog: &Catalog, receipts: &[SavedReceipt]) -> Report {
-    let article_key = digest(&(PROTOCOL, article));
+    let article_key = article_key(article);
     let scope = digest(&(&article_key, catalog.key()));
     let index = Index::new(catalog.sources());
     let mut recorded = HashMap::<&str, Vec<&SavedReceipt>>::new();

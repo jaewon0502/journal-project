@@ -1,12 +1,17 @@
 //! Checks a verdict before it is recorded.
 
+mod byline;
+mod reported;
+mod settled;
+
 use crate::address::origin_address;
 use crate::error::Error;
 use crate::json::compare;
 use crate::loose::{self, Field};
 use crate::source::{Catalog, Source, nonblank, related_documents};
-use crate::spans::{checked_clause, outside, strict_span};
+use crate::spans::{checked_clause, outside, strict_span, unchecked_parts};
 use crate::speech::{SpeechScope, excerpt_identity, only_reports, single_assertion};
+use crate::triage::reports_speech;
 use crate::verdict::{Content, ContentStatus, Judgment, Status, Verdict};
 use crate::wording::{ends_in_value_judgment, event_fact, forecast, has_assessment, quantitative};
 use journal_source::js::trim;
@@ -18,6 +23,14 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use RefusalKind::{Independence, Input, MissingSource, WordRule};
+use byline::is_byline_or_credit;
+pub use reported::{needs_record_check, retold_speech_caution};
+use reported::{reported_fact, require_fitting_tick};
+pub(crate) use reported::{require_other_evidence, require_reported_fact, require_reported_spans};
+
+const EXPECTATION: &str =
+    "전망은 발언 당시의 예상으로 기록하세요. 실제 결과를 판단할 자료가 부족하면 내용 미확인으로 남겨 주세요.";
+const SWAPPED: &str = "평가로 표시한 구절에 확인할 사실이 있거나 사실과 평가 구절의 위치가 바뀌었습니다.";
 
 /// A verdict as a form or a work file holds it, before any check.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -35,6 +48,10 @@ pub struct DecisionInput {
     pub correction_checked: Field<bool>,
     pub fact_span: Field<String>,
     pub opinion_span: Field<String>,
+    /// On a passage that reports speech: a source other than the speech shows the fact.
+    pub reported_fact_checked: Field<bool>,
+    /// A content source that names a speaker is a record, and does not only tell the words again.
+    pub content_record_checked: Field<bool>,
 }
 
 impl DecisionInput {
@@ -118,24 +135,45 @@ pub(crate) fn judge(
     if source_ids.is_empty() && !matches!(status, Status::Opinion | Status::Held | Status::NoClaim) {
         return MissingSource.refuse("직접 확인한 원자료를 하나 이상 선택하세요.");
     }
+    let speech = matches!(status, Status::Fact | Status::Mixed) && reports_speech(text);
+    if matches!(status, Status::Fact | Status::Mixed) {
+        require_fitting_tick(decision, speech)?;
+    }
     let verdict = match status {
+        Status::Fact if speech => {
+            require_reported_fact(text)?;
+            Verdict::Fact { reported: Some(reported_fact(decision, catalog, &source_ids)?) }
+        }
+        Status::Mixed if speech => {
+            let fact = fact_range(text, decision)?;
+            let opinion = opinion_range(text, &fact, decision)?;
+            require_reported_spans(text, &fact, &opinion)?;
+            Verdict::Mixed {
+                fact_span: text[fact].to_owned(),
+                opinion_span: text[opinion].to_owned(),
+                reported: Some(reported_fact(decision, catalog, &source_ids)?),
+            }
+        }
         Status::Fact => Verdict::Fact { reported: None },
         Status::Opinion => Verdict::Opinion,
         Status::Held => Verdict::Held,
-        // No passage offers it yet.
-        Status::NoClaim => return WordRule.refuse(choose_status),
+        Status::NoClaim if is_byline_or_credit(text) => Verdict::NoClaim,
+        Status::NoClaim => {
+            return WordRule.refuse(
+                "기자 이름·사진 출처·연락처만 적은 줄이 아니면 확인할 주장이 있습니다. 다른 판단을 고르세요.",
+            );
+        }
         Status::Attribution => Verdict::Attribution(check_content(text, decision, catalog, &source_ids)?),
         Status::Contradicted => Verdict::Contradicted { correction: checked_correction(text, decision)? },
         Status::Partial | Status::Mixed => {
-            let fact = strict_span(text, &decision.fact_span, "확인한 사실 구절");
-            let fact = fact.map_err(|error| Input.with(error))?;
+            let fact = fact_range(text, decision)?;
             checked_clause(text, &fact).map_err(|error| WordRule.with(error))?;
             let fact_span = text[fact.clone()].to_owned();
             if status == Status::Mixed {
                 let opinion_span = opinion_span(text, &fact, decision)?;
                 Verdict::Mixed { fact_span, opinion_span, reported: None }
             } else {
-                let remaining_spans = outside(text, &[&fact]);
+                let remaining_spans = unchecked_parts(text, &fact);
                 if !remaining_spans.iter().any(|span| re!(r"[\p{L}\p{N}]").test(span)) {
                     return Input.refuse("미확인 주장이 남는 구간을 구별하세요.");
                 }
@@ -160,13 +198,28 @@ fn checked_correction(text: &str, decision: &DecisionInput) -> Result<Option<Str
     Ok(Some(correction.to_owned()))
 }
 
-/// The judgment that completes a passage beside its checked fact.
-fn opinion_span(text: &str, fact: &Range<usize>, decision: &DecisionInput) -> Result<String, Refusal> {
+fn fact_range(text: &str, decision: &DecisionInput) -> Result<Range<usize>, Refusal> {
+    strict_span(text, &decision.fact_span, "확인한 사실 구절").map_err(|error| Input.with(error))
+}
+
+fn opinion_range(text: &str, fact: &Range<usize>, decision: &DecisionInput) -> Result<Range<usize>, Refusal> {
     let opinion =
         strict_span(text, &decision.opinion_span, "평가 구절").map_err(|error| Input.with(error))?;
     if fact.start < opinion.end && opinion.start < fact.end {
         return Input.refuse("사실과 평가 구절이 겹칩니다.");
     }
+    Ok(opinion)
+}
+
+/// Whether the judgment holds a fact, or the two are the wrong way round.
+fn swaps_fact_and_judgment(fact: &str, opinion: &str) -> bool {
+    (has_assessment(fact) && !has_assessment(opinion))
+        || (!forecast().test(opinion) && (quantitative().test(opinion) || event_fact().test(opinion)))
+}
+
+/// The judgment that completes a passage beside its checked fact.
+fn opinion_span(text: &str, fact: &Range<usize>, decision: &DecisionInput) -> Result<String, Refusal> {
+    let opinion = opinion_range(text, fact, decision)?;
     let mut spans = [fact, &opinion];
     spans.sort_by_key(|span| span.start);
     let punctuation = re!(r"^[\s\p{P}]*$");
@@ -176,11 +229,8 @@ fn opinion_span(text: &str, fact: &Range<usize>, decision: &DecisionInput) -> Re
         );
     }
     let (fact, opinion) = (&text[fact.clone()], &text[opinion]);
-    if (has_assessment(fact) && !has_assessment(opinion))
-        || (!forecast().test(opinion) && (quantitative().test(opinion) || event_fact().test(opinion)))
-    {
-        return WordRule
-            .refuse("평가로 표시한 구절에 확인할 사실이 있거나 사실과 평가 구절의 위치가 바뀌었습니다.");
+    if swaps_fact_and_judgment(fact, opinion) {
+        return WordRule.refuse(SWAPPED);
     }
     Ok(opinion.to_owned())
 }
@@ -242,6 +292,58 @@ fn check_content(
     })
 }
 
+/// The words of the speaker. Without quotation marks, all words.
+fn quoted_words(text: &str, scope: &SpeechScope) -> String {
+    if scope.quotes.is_empty() { text.to_owned() } else { scope.quotes.join(" ") }
+}
+
+fn is_estimate(content: &str) -> bool {
+    re!(r"(?:것으로|것이라(?:고)?|으로|로)\s*(?:추정|추산)(?:된|될|됐|했|하|한|되|됩)").test(content)
+}
+
+fn refuse_estimate<T>() -> Result<T, Refusal> {
+    WordRule.refuse(
+        "추정치를 실제 확정된 수치로 판정하기 어려우면 내용 미확인으로 남기고, 자료가 제시한 수치의 성격을 기록하세요.",
+    )
+}
+
+fn is_expectation(content: &str, has_forecast: bool) -> bool {
+    let recorded_decision = re!(
+        r"(?:확정|의결|가결|승인|편성|기재|기록)(?:됐|되었|했|하였|되지\s*않았|하지\s*않았|(?:돼|되어)\s*있었?)(?:다|어요|습니다)(?:고\s*\S+다)?[.!。！]?$"
+    );
+    let expectation = re!(r"일\s*것|일\s*전망|예측(?:한|했|이)|예상(?:이|하)|전망(?:이|하)");
+    let future = re!(r"내년|내일|다음\s*(?:달|해|분기)");
+    has_forecast || expectation.test(content) || (future.test(content) && !recorded_decision.test(content))
+}
+
+fn is_question(content: &str) -> bool {
+    re!(r"[?？]|겠(?:다|습니)|(?:인가요|일까요|나요|습니까)[.!]?$").test(content)
+}
+
+/// The words after the last quotation, which hold the reporting verb. `None` without a quotation.
+fn after_quotation(text: &str) -> Option<&str> {
+    let mut rest = text[text.rfind(['”', '"'])?..].chars();
+    rest.next();
+    Some(rest.as_str())
+}
+
+/// Whether the speaker denies, asks or promises something instead of stating it.
+fn is_denied(text: &str) -> bool {
+    let after = after_quotation(text);
+    let denial_of_quote = re!(r"아니(?:라|었|냐)|사실이\s*아니");
+    let denial_question_or_promise = re!(
+        r"(?:말한|주장한|발표한|발언한|밝힌)\s*(?:적|사실)(?:이|은)?\s*없|(?:말하|주장하|발표하|발언하|밝히)지\s*않|(?:부인했|물었|되물었|반문했|질문했|약속했)다"
+    );
+    after.is_some_and(|after| denial_of_quote.test(after))
+        || denial_question_or_promise.test(after.unwrap_or(text))
+}
+
+fn refuse_denial<T>() -> Result<T, Refusal> {
+    WordRule.refuse(
+        "부인·질문·약속의 원발언을 확인하고, 발언 속 표현을 독립된 사실로 단정하기 어려우면 내용 미확인으로 남겨 주세요.",
+    )
+}
+
 /// Refuse to judge estimates, expectations, judgments, questions and denials as facts.
 fn require_assertion(text: &str, scope: &SpeechScope, status: ContentStatus) -> Result<(), Refusal> {
     if scope.frame_fact && status == ContentStatus::Supported {
@@ -249,53 +351,21 @@ fn require_assertion(text: &str, scope: &SpeechScope, status: ContentStatus) -> 
             "인용 밖에도 확인할 사실이 있습니다. 발언 귀속만 기록하거나, 독립적으로 확인한 절이 있으면 ‘일부 사실만 확인’을 골라 그 구절을 지정하세요.",
         );
     }
-    let content = if scope.quotes.is_empty() { text.to_owned() } else { scope.quotes.join(" ") };
-    let estimate = re!(r"(?:것으로|것이라(?:고)?|으로|로)\s*(?:추정|추산)(?:된|될|됐|했|하|한|되|됩)");
-    if estimate.test(&content) {
-        return WordRule.refuse(
-            "추정치를 실제 확정된 수치로 판정하기 어려우면 내용 미확인으로 남기고, 자료가 제시한 수치의 성격을 기록하세요.",
-        );
+    let content = quoted_words(text, scope);
+    if is_estimate(&content) {
+        return refuse_estimate();
     }
-    let recorded_decision = re!(
-        r"(?:확정|의결|가결|승인|편성|기재|기록)(?:됐|되었|했|하였|되지\s*않았|하지\s*않았|(?:돼|되어)\s*있었?)(?:다|어요|습니다)(?:고\s*\S+다)?[.!。！]?$"
-    );
-    let expectation = re!(r"일\s*것|일\s*전망|예측(?:한|했|이)|예상(?:이|하)|전망(?:이|하)");
-    let future = re!(r"내년|내일|다음\s*(?:달|해|분기)");
-    if scope.has_forecast
-        || expectation.test(&content)
-        || (future.test(&content) && !recorded_decision.test(&content))
-    {
-        return WordRule.refuse(
-            "전망은 발언 당시의 예상으로 기록하세요. 실제 결과를 판단할 자료가 부족하면 내용 미확인으로 남겨 주세요.",
-        );
+    if is_expectation(&content, scope.has_forecast) {
+        return WordRule.refuse(EXPECTATION);
     }
-    let closing = text.rfind(['”', '"']);
-    let speech_act = closing.map_or(text, |at| {
-        let mut rest = text[at..].chars();
-        rest.next();
-        rest.as_str()
-    });
     if let [quote] = &scope.quotes[..]
-        && only_reports(trim(speech_act))
+        && only_reports(trim(after_quotation(text).unwrap_or(text)))
         && ends_in_value_judgment(quote)
     {
         return WordRule
             .refuse("화자의 가치 판단은 의견으로 기록하고, 함께 언급된 사실은 범위를 구분해 확인하세요.");
     }
-    let question = re!(r"[?？]|겠(?:다|습니)|(?:인가요|일까요|나요|습니까)[.!]?$");
-    let denial_of_quote = re!(r"아니(?:라|었|냐)|사실이\s*아니");
-    let denial_question_or_promise = re!(
-        r"(?:말한|주장한|발표한|발언한|밝힌)\s*(?:적|사실)(?:이|은)?\s*없|(?:말하|주장하|발표하|발언하|밝히)지\s*않|(?:부인했|물었|되물었|반문했|질문했|약속했)다"
-    );
-    if question.test(&content)
-        || (closing.is_some() && denial_of_quote.test(speech_act))
-        || denial_question_or_promise.test(speech_act)
-    {
-        return WordRule.refuse(
-            "부인·질문·약속의 원발언을 확인하고, 발언 속 표현을 독립된 사실로 단정하기 어려우면 내용 미확인으로 남겨 주세요.",
-        );
-    }
-    Ok(())
+    if is_question(&content) || is_denied(text) { refuse_denial() } else { Ok(()) }
 }
 
 /// Refuse sources that only carry the speech again.
@@ -411,9 +481,29 @@ mod tests {
             check(text, json!({"status": "mixed", "factSpan": fact, "opinionSpan": opinion}))
         };
         assert!(spans("예산은 3억 원이고", "의회는 무책임하다.").is_ok());
+        assert!(spans("예산은 3억 원이고", "의회는 무책임하다").is_ok());
         assert!(spans("예산은 3억 원이고", "무책임하다.").is_err());
         assert!(spans("의회는 무책임하다.", "예산은 3억 원이고").is_err());
     }
+
+    #[test]
+    fn only_a_passage_without_a_sign_of_a_claim_makes_no_claim() {
+        let no_claim = |text: &str, reason: &str| {
+            let input =
+                json!({"acknowledged": true, "reason": reason, "status": "no-claim", "sourceIds": []});
+            let judged = judge(text, &[Status::NoClaim], &DecisionInput::read(&input), &catalog());
+            judged.map(|judgment| judgment.verdict).map_err(|refusal| refusal.kind)
+        };
+        // A byline has no source.
+        assert_eq!(no_claim("김하나 기자 hana@press.example", "바이라인이다"), Ok(Verdict::NoClaim));
+        assert_eq!(no_claim("김하나 기자", " "), Err(Input));
+        for claim in ["참여자 50명", "예산안 의결", "시장 횡령 의혹", "“예산이 부족하다”"]
+        {
+            assert_eq!(no_claim(claim, "제목이다"), Err(WordRule), "{claim}");
+        }
+        assert!(check("김하나 기자", json!({"status": "no-claim"})).is_err());
+    }
+
     #[test]
     fn a_refusal_says_what_it_rests_on() {
         let kind = |text: &str, fields: serde_json::Value| {
@@ -430,7 +520,6 @@ mod tests {
             (json!({"status": "fact"}), None),
             (json!({"status": "fact", "acknowledged": false}), Some(Input)),
             (json!({"status": "unknown"}), Some(Input)),
-            (json!({"status": "no-claim"}), Some(WordRule)),
             (json!({"status": "fact", "sourceIds": []}), Some(MissingSource)),
             (json!({"status": "fact", "sourceIds": ["none"]}), Some(MissingSource)),
             (json!({"status": "partial", "factSpan": "없다"}), Some(Input)),
@@ -438,11 +527,6 @@ mod tests {
         ] {
             assert_eq!(kind(plain, fields.clone()), expected, "{fields}");
         }
-        // Without a source, too: a byline has none.
-        let no_claim =
-            json!({"acknowledged": true, "reason": "바이라인", "status": "no-claim", "sourceIds": []});
-        let refused = judge("김하나 기자", &[Status::NoClaim], &DecisionInput::read(&no_claim), &catalog());
-        assert_eq!(refused.map_err(|refusal| refusal.kind), Err(WordRule));
         let speech = |status: &str, ids: &[&str]| {
             let fields = json!({"status": "attribution", "contentStatus": status, "contentSourceIds": ids});
             kind("시장은 “참여자는 50명이다.”라고 말했다.", fields)

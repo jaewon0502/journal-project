@@ -20,6 +20,8 @@
       call('activeReport', article, sources, receipts, {$map:[...drafts]}),
     draftChangesRecord: (draft, previous) =>
       previous === undefined ? call('draftChangesRecord', draft) : call('draftChangesRecord', draft, previous),
+    // Whether two receipts record the same judgment. A verdict signed again is no new one.
+    sameRecord: (a, b) => Boolean(a && b) && call('sameRecord', a, b),
     review: (report, sources, saved, rawDraft) => call('review', report, sources, saved, rawDraft),
     // The caller gets its own source objects back.
     read: work => ({...call('read', work), sources:work.sources}),

@@ -66,6 +66,9 @@ pub enum Content {
 pub struct ReportedFact {
     /// Sorted, at least one. The sources that show the fact, beside the record of the speech.
     pub content_source_ids: Vec<String>,
+    /// The editor checked that a source which names a speaker is still a record, and does not
+    /// only tell the words again.
+    pub record_checked: bool,
 }
 
 /// A verdict with the parts of the passage that it covers.
@@ -136,6 +139,8 @@ struct FlatJudgment {
     remaining_spans: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reported_fact_checked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_record_checked: Option<bool>,
 }
 
 impl FlatJudgment {
@@ -155,6 +160,7 @@ impl FlatJudgment {
             && self.content_source_ids.is_some() == (compared || reported.is_some())
             && self.content_claim.is_some() == (content == Some(Contradicted))
             && reported.is_none_or(|checked| checked && may_be_reported)
+            && self.content_record_checked.is_none_or(|checked| checked && reported.is_some())
     }
 }
 
@@ -215,6 +221,8 @@ impl From<Judgment> for FlatJudgment {
         };
         let mut set_reported = |reported: Option<ReportedFact>| {
             flat.reported_fact_checked = reported.is_some().then_some(true);
+            flat.content_record_checked =
+                reported.as_ref().filter(|reported| reported.record_checked).map(|_| true);
             flat.content_source_ids = reported.map(|reported| reported.content_source_ids);
         };
         match judgment.verdict {
@@ -260,7 +268,10 @@ impl TryFrom<FlatJudgment> for Judgment {
         let text = |field: Option<String>| field.unwrap_or_default();
         let reported = |ids: Option<Vec<String>>| {
             let checked = flat.reported_fact_checked == Some(true);
-            checked.then(|| ReportedFact { content_source_ids: ids.unwrap_or_default() })
+            checked.then(|| ReportedFact {
+                content_source_ids: ids.unwrap_or_default(),
+                record_checked: flat.content_record_checked == Some(true),
+            })
         };
         let verdict = match status {
             Status::Fact => Verdict::Fact { reported: reported(flat.content_source_ids) },
@@ -335,6 +346,7 @@ mod tests {
         for fields in [
             json!({"contentSourceIds": ["b"], "reportedFactChecked": true}),
             json!({"status": "mixed", "contentSourceIds": ["b"], "factSpan": "가", "opinionSpan": "나", "reportedFactChecked": true}),
+            json!({"contentSourceIds": ["b"], "reportedFactChecked": true, "contentRecordChecked": true}),
             json!({"status": "attribution", "contentStatus": "supported", "contentChecked": true, "contentReason": "대조했다", "contentSourceIds": ["b"]}),
         ] {
             let judgment = whole(&fields);
@@ -349,6 +361,8 @@ mod tests {
             json!({"contentStatus": "unverified"}),
             json!({"contentSourceIds": ["b"], "reportedFactChecked": false}),
             json!({"status": "opinion", "reportedFactChecked": true}),
+            json!({"contentRecordChecked": true}),
+            json!({"contentSourceIds": ["b"], "reportedFactChecked": true, "contentRecordChecked": false}),
             json!({"status": "attribution", "contentStatus": "unverified", "contentChecked": true}),
             json!({"status": "attribution", "contentStatus": "unverified", "contentReason": "대조했다"}),
             json!({"status": "attribution", "contentStatus": "opinion", "contentSourceIds": ["b"]}),

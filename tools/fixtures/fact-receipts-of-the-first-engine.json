@@ -1,0 +1,142 @@
+[
+  {
+    "article": "회사는 매출 30억 원을 공시했다.",
+    "sources": [
+      {
+        "id": "record",
+        "title": "가상 사업보고서",
+        "url": "https://record.example/1",
+        "version": "확정본",
+        "locator": "3쪽",
+        "excerpt": "매출액 30억 원"
+      }
+    ],
+    "receipt": {
+      "protocol": "journal-review/1",
+      "rowId": "unit-0",
+      "articleBinding": "8cbe349a28fdc5c16b6cdb59a351fd6bb740d15b1e8851f78597dfe75091cde0",
+      "binding": "4ba4ad984f5881d98fc3e9971bb93830b359305dc36d838978403d9146bf215c",
+      "references": "11b3b439b223c3d76d95ee6b0245d6be6155bc003dcee5ac425345e01ab93bed",
+      "recordedAt": "2026-12-24T10:54:33.158Z",
+      "status": "fact",
+      "sourceIds": [
+        "record"
+      ],
+      "reason": "원문의 수치와 기간을 대조했다.",
+      "acknowledged": true,
+      "checksum": "885ad6007c580e9a4645fcfea4bbcd2792070892750569829fe3a1a192b132f3"
+    }
+  },
+  {
+    "article": "연구원은 올해 성장률을 2.1%로 전망했다.",
+    "sources": [
+      {
+        "id": "record",
+        "title": "가상 연구원 전망 보고서",
+        "url": "https://record.example/1",
+        "version": "확정본",
+        "locator": "3쪽",
+        "excerpt": "올해 성장률 2.1%"
+      }
+    ],
+    "receipt": {
+      "protocol": "journal-review/1",
+      "rowId": "unit-0",
+      "articleBinding": "fcbdd5b169dc2fbbb2fb77c0fc7a5ef9ace3245629deb2923a7590616f95b70d",
+      "binding": "02b8252853e99ba1bcc739f9ac8160dc799da93bc89a6262929ccd5a24a59a0b",
+      "references": "f49eb5a1e93bf8744bd4d251fb90c14ad6739efcd4b73e8522aa5e921913f39d",
+      "recordedAt": "2026-12-24T10:54:33.174Z",
+      "status": "fact",
+      "sourceIds": [
+        "record"
+      ],
+      "reason": "원문의 수치와 기간을 대조했다.",
+      "acknowledged": true,
+      "checksum": "08b26a4063bfdb1086e37ff734d50f782fbf88fb12e83950d4f47c292733403e"
+    }
+  },
+  {
+    "article": "통계청은 지난달 취업자를 2800만 명으로 집계했다.",
+    "sources": [
+      {
+        "id": "record",
+        "title": "가상 고용동향",
+        "url": "https://record.example/1",
+        "version": "확정본",
+        "locator": "3쪽",
+        "excerpt": "취업자 2800만 명"
+      }
+    ],
+    "receipt": {
+      "protocol": "journal-review/1",
+      "rowId": "unit-0",
+      "articleBinding": "cad7109a57f21861c4e5a7be8c0727d78a8fdedf416912b04ce9bc48d059e466",
+      "binding": "7bc63b7128cf42e7b57dc720afb88dd25bf08c7250872e3b2a61fde7fd6f2d2b",
+      "references": "bfe0713e6fb42693e7a960b6bcacd9801ac25f9e94b8a7eb14382ef94a5dc500",
+      "recordedAt": "2026-12-24T10:54:33.174Z",
+      "status": "fact",
+      "sourceIds": [
+        "record"
+      ],
+      "reason": "원문의 수치와 기간을 대조했다.",
+      "acknowledged": true,
+      "checksum": "71bb2c9b50669329c14ff10cf747c8d725ee1dbded46cf6eef3287d73d2f8fdd"
+    }
+  },
+  {
+    "article": "센터가 조사한 결과 응답자의 40%가 버스를 탔다.",
+    "sources": [
+      {
+        "id": "record",
+        "title": "가상 이동 수단 조사 보고서",
+        "url": "https://record.example/1",
+        "version": "확정본",
+        "locator": "3쪽",
+        "excerpt": "버스 이용 40%"
+      }
+    ],
+    "receipt": {
+      "protocol": "journal-review/1",
+      "rowId": "unit-0",
+      "articleBinding": "91c8e20d627896f3e30df319d60bc3d3eec85e50a74537348776f48029bdb916",
+      "binding": "6f87633052f5d5bcb32633ee63e666b0b65f30875a36635d894669eadbc9756d",
+      "references": "b9afdab0ebbb064d1b51a5ab93def88f5c38f2859325303849b1441ea1c745e3",
+      "recordedAt": "2026-12-24T10:54:33.174Z",
+      "status": "fact",
+      "sourceIds": [
+        "record"
+      ],
+      "reason": "원문의 수치와 기간을 대조했다.",
+      "acknowledged": true,
+      "checksum": "95cffe12472913230713fe902370533acdd530600ad10f781ad9b189d270d17e"
+    }
+  },
+  {
+    "article": "시는 피해액을 12억 원으로 추산했다.",
+    "sources": [
+      {
+        "id": "record",
+        "title": "가상 피해 조사표",
+        "url": "https://record.example/1",
+        "version": "확정본",
+        "locator": "3쪽",
+        "excerpt": "피해액 12억 원"
+      }
+    ],
+    "receipt": {
+      "protocol": "journal-review/1",
+      "rowId": "unit-0",
+      "articleBinding": "85081f66319fd3af7f7985ba9966460cca2d433aaf9f929312890b6594b67319",
+      "binding": "c417368e852fa8161ce7aec4ce87d988d94a1339050b6ec204642f576dd6469a",
+      "references": "0884788feb546e74fedcbc2c53b5e8b7bf15b9264775ae9bf4ceacb10d25e57c",
+      "recordedAt": "2026-12-24T10:54:33.175Z",
+      "status": "fact",
+      "sourceIds": [
+        "record"
+      ],
+      "reason": "원문의 수치와 기간을 대조했다.",
+      "acknowledged": true,
+      "checksum": "9fe34a78cbd97332c4a9b9f4b8aa4510adc24503dbe184971c5131e48360bbfa"
+    }
+  }
+]

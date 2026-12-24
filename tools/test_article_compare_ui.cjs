@@ -710,7 +710,9 @@ test('이전 버전이 부인 발언에서 잘라낸 숫자 반증은 저장 파
   const restored = engine.report(article, old.sources, old.receipts);
   assert.equal(restored.complete, false);
   assert.equal(restored.contentContradictedCount, 0);
-  assert.equal(restored.rows[0].priorDecision, null);
+  // The old verdict only fills the form for a new check.
+  assert.deepEqual([restored.rows[0].status, restored.rows[0].receipt, restored.rows[0].priorDecision], ['pending', null, old.receipts[0]]);
+  assert.match(restored.rows[0].reviewNote, /판정 기준이 바뀌었습니다/);
   const current = {...old, receipts:[engine.decide(restored.rows[0], {...old.receipts[0], contentStatus:'unverified'}, old.sources)]};
   p.load('left','종전 판정.json',JSON.stringify(old)); p.load('right','귀속 확인.json',JSON.stringify(current));
   await p.settled(); p.el('ack').click(); p.el('compare').click();

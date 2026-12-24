@@ -20,8 +20,9 @@ pub use accuracy::{Accuracy, Category, ClassifiedRow};
 use bias::bias_for;
 pub use bias::{Bias, BiasItem};
 pub use binding::{bind, matches};
-use binding::{bind_core, matches_field};
+use binding::{bind_core, matches_field, same_verdicts};
 pub use dimensions::{DIMENSIONS, Dimension, DimensionInfo, SEVERITY_LABELS};
+use draft::CarriedDraft;
 pub use draft::{
     DRAFT_FIELDS, DraftFields, DraftInput, DraftRating, Earlier, RatingDraft, copy_fields, restore_draft,
 };
@@ -53,6 +54,9 @@ pub struct Assessment {
     pub core_row_ids: Vec<String>,
     #[serde(serialize_with = "by_dimension")]
     pub ratings: Vec<(Dimension, Rating)>,
+    /// The ratings that hold although the source list changed. Rating again removes the mark.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources_changed: Vec<Dimension>,
 }
 
 /// The ratings that a form submits.
@@ -60,6 +64,7 @@ pub struct Assessment {
 pub struct AssessmentInput {
     core_row_ids: Vec<Option<String>>,
     ratings: Vec<(String, RatingInput)>,
+    sources_changed: Vec<Dimension>,
 }
 
 fn text_items(value: &Value) -> Option<Vec<Option<String>>> {
@@ -70,12 +75,24 @@ fn rating_items(value: &Value) -> Option<Vec<(String, RatingInput)>> {
     Some(value.as_object()?.iter().map(|(id, rating)| (id.clone(), loose::read(rating))).collect())
 }
 
+/// The marked ratings, which a form or a work file names in `sourcesChanged`.
+fn marks(value: &Value) -> Vec<Dimension> {
+    let names = value["sourcesChanged"].as_array().into_iter().flatten();
+    names.filter_map(|name| Dimension::named(name.as_str()?)).collect()
+}
+
+/// The marks that still have a rating, in the order of the ratings.
+fn kept_marks(marks: &[Dimension], ratings: &[(Dimension, Rating)]) -> Vec<Dimension> {
+    ratings.iter().map(|(dimension, _)| *dimension).filter(|dimension| marks.contains(dimension)).collect()
+}
+
 impl AssessmentInput {
     /// `None` when the form has another layout.
     pub fn read(input: &Value) -> Option<Self> {
         Some(Self {
             core_row_ids: text_items(&input["coreRowIds"])?,
             ratings: rating_items(&input["ratings"])?,
+            sources_changed: marks(input),
         })
     }
 }
@@ -108,6 +125,7 @@ pub fn save(report: &Report, sources: &[Source], input: Option<&AssessmentInput>
         binding: bind(report),
         core_binding: bind_core(report),
         core_row_ids,
+        sources_changed: kept_marks(&input.sources_changed, &ratings),
         ratings,
     })
 }
@@ -120,6 +138,7 @@ pub struct SavedAssessment {
     core_binding: Field<String>,
     core_row_ids: Option<Vec<Option<String>>>,
     ratings: Option<Vec<(String, RatingInput)>>,
+    sources_changed: Vec<Dimension>,
 }
 
 impl SavedAssessment {
@@ -139,6 +158,7 @@ impl SavedAssessment {
             core_binding,
             core_row_ids: text_items(&value["coreRowIds"]),
             ratings: rating_items(&value["ratings"]),
+            sources_changed: marks(value),
         })
     }
     fn is_about(&self, report: &Report) -> bool {
@@ -157,6 +177,7 @@ impl From<&Assessment> for SavedAssessment {
             ratings: Some(
                 ratings.map(|(dimension, rating)| (dimension.id().to_owned(), rating.into())).collect(),
             ),
+            sources_changed: assessment.sources_changed.clone(),
         }
     }
 }
@@ -201,9 +222,110 @@ pub fn evaluate(report: &Report, sources: &[Source], stored: Option<&SavedAssess
             binding: bind(report),
             core_binding: bind_core(report),
             core_row_ids,
+            sources_changed: kept_marks(&stored.sources_changed, &ratings),
             ratings,
         });
     }
     let (core, ratings) = saved.as_ref().map(|s| (&s.core_row_ids[..], &s.ratings[..])).unwrap_or_default();
     Evaluation { accuracy: accuracy_for(report, core), bias: bias_for(ratings), saved, stale }
+}
+
+/// A report with the sources that it was made with.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Reviewed {
+    pub report: Report,
+    pub sources: Vec<Source>,
+}
+
+impl Reviewed {
+    fn source(&self, id: &str) -> Option<&Source> {
+        self.sources.iter().find(|source| source.id == id)
+    }
+    /// Whether the source with this id, if there is one, is the same in both.
+    fn has_same(&self, other: &Self, id: &str) -> bool {
+        match (self.source(id), other.source(id)) {
+            (Some(a), Some(b)) => a.is_same(b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+    fn source_key(&self) -> Option<&str> {
+        self.report.rows.first().map(|row| &*row.source_key)
+    }
+}
+
+/// The ratings and open edits after a change of the source list. A field is left out when
+/// what the page holds did not fit the earlier report, or no longer fits.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Carried {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assessment: Option<Assessment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Option<RatingDraft>>,
+    /// The dimensions that lost their rating, their open edit or the rating that the edit
+    /// replaces, because a cited source changed.
+    pub dropped: Vec<Dimension>,
+}
+
+/// Take ratings and open edits along when only the source list or the binding of a verdict
+/// changed. What cites an unchanged source stays, with a mark when the list changed. When only an
+/// open edit cites a changed source, the rating that it replaces comes back.
+pub fn carry(
+    before: &Reviewed,
+    after: &Reviewed,
+    saved: Option<&SavedAssessment>,
+    draft: &DraftInput,
+) -> Carried {
+    if !same_verdicts(&before.report, &after.report) {
+        return Carried::default();
+    }
+    let list_changed = before.source_key() != after.source_key();
+    let holds = |rating: &RatingInput| {
+        [&rating.source_id, &rating.compare_source_id].iter().all(|id| before.has_same(after, id.text()))
+    };
+    let stored = saved;
+    let saved =
+        saved.filter(|saved| saved.is_about(&before.report) && matches_field(&saved.binding, &before.report));
+    let earlier = restore_draft(&before.report, &before.sources, draft, saved);
+    let CarriedDraft { draft, returned, lost } =
+        earlier.as_ref().map(|draft| draft.carry(after, list_changed, holds)).unwrap_or_default();
+    let start = || {
+        // No rating was left when the edit began, or the page holds one that no longer fits.
+        let kept = evaluate(&before.report, &before.sources, stored).saved;
+        kept.or_else(|| save(&before.report, &before.sources, Some(&AssessmentInput::default())).ok())
+    };
+    let base = match saved {
+        None if returned.is_empty() => None,
+        None => start().as_ref().map(SavedAssessment::from),
+        Some(saved) => Some(saved.clone()),
+    };
+    let assessment = base.and_then(|mut kept| {
+        kept.binding = Field::Given(bind(&after.report));
+        if let Some(ratings) = &mut kept.ratings {
+            ratings.retain(|(_, rating)| holds(rating));
+            for (id, rating, marked) in returned {
+                if ratings.iter().all(|(name, _)| name != id.id()) {
+                    ratings.push((id.id().to_owned(), rating));
+                    kept.sources_changed.extend(marked.then_some(id));
+                }
+            }
+            let place = |name: &str| DIMENSIONS.iter().position(|info| info.id.id() == name);
+            ratings.sort_by_key(|(name, _)| place(name));
+        }
+        if list_changed {
+            kept.sources_changed = DIMENSIONS.iter().map(|info| info.id).collect();
+        }
+        evaluate(&after.report, &after.sources, Some(&kept)).saved
+    });
+
+    let kept: Vec<_> = assessment.iter().flat_map(|saved| &saved.ratings).map(|(id, _)| *id).collect();
+    // An earlier rating with one source goes on as an open edit.
+    let went_on = |id: &Dimension| {
+        let mut open = draft.iter().flat_map(|draft: &RatingDraft| &draft.entries);
+        open.any(|(open, entry)| open == id && matches!(entry.earlier, Earlier::Fields(_)))
+    };
+    let rated = saved.and_then(|saved| saved.ratings.as_ref()).into_iter().flatten();
+    let rated = rated.filter_map(|(id, _)| Dimension::named(id));
+    let dropped = unique(rated.filter(|id| !kept.contains(id) && !went_on(id)).chain(lost));
+    let draft = earlier.map(|_| draft);
+    Carried { assessment, draft, dropped }
 }

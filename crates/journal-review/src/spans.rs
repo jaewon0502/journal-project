@@ -36,12 +36,26 @@ pub(crate) fn outside(text: &str, spans: &[&Range<usize>]) -> Vec<String> {
     remainder
 }
 
+/// The parts of the text that a checked fact leaves open. The full stop and the marks at the end,
+/// which the fact may leave out, are no such part.
+pub(crate) fn unchecked_parts(text: &str, fact: &Range<usize>) -> Vec<String> {
+    let mut parts = outside(text, &[fact]);
+    // After a space or a comma, older receipts list them.
+    let marks = re!(r#"^[.。!?…”’"')\]][\s.。!?…”’"')\]]*$"#).test(&text[fact.end..]);
+    if marks && !text[..fact.end].ends_with(SEPARATORS) {
+        parts.pop();
+    }
+    parts
+}
+
+const SEPARATORS: [char; 7] = [',', ';', ':', '，', '；', '：', '·'];
+
 /// Whether the text divides into two clauses here.
 fn clause_boundary(left: &str, right: &str) -> bool {
-    if !nonblank(left) || !nonblank(right) {
+    // The closing marks at the end of the passage belong to no clause.
+    if !nonblank(left) || re!(r#"^[\s.。!?…”’"')\]]*$"#).test(right) {
         return true;
     }
-    const SEPARATORS: [char; 7] = [',', ';', ':', '，', '；', '：', '·'];
     if trim_end(left).ends_with(SEPARATORS) || trim_start(right).starts_with(SEPARATORS) {
         return true;
     }
@@ -118,5 +132,38 @@ mod tests {
         assert!(checked(TEXT, "예산은 3억 원이고") && !checked(TEXT, "예산은 3억"));
         assert!(!checked("비가 오면 좋다면, 예산은 3억 원이다.", "예산은 3억 원이다."));
         assert!(!checked("시장은 “예산은 3억 원, 끝”이라고 말했다.", "예산은 3억 원"));
+    }
+
+    #[test]
+    fn a_clause_may_leave_out_the_last_full_stop() {
+        let two = "구의회는 조례를 고쳤고 구청장은 이를 공포했다.";
+        assert!(checked(two, "구청장은 이를 공포했다.") && checked(two, "구청장은 이를 공포했다"));
+        assert!(!checked(two, "구청장은 이를") && !checked(two, "구청장은 이를 공포했"));
+        // The marks must end the passage.
+        assert!(!checked("구청장은 이를 공포했다. 곧 시행한다.", "구청장은 이를 공포했다"));
+        assert!(!checked("구청장은 “조례를 고쳤다”고 말했다.", "조례를 고쳤다"));
+        assert!(!checked("구청장은 말했다. “조례를 고쳤다.”", "조례를 고쳤다."));
+        assert!(!checked("구청장은 말했다. “조례를 고쳤다.”", "조례를 고쳤다"));
+    }
+
+    #[test]
+    fn a_left_out_full_stop_is_no_unchecked_part() {
+        let parts = |text: &str, fact: &str| {
+            let start = text.find(fact).unwrap_or_else(|| panic!("{fact}"));
+            unchecked_parts(text, &(start..start + fact.len()))
+        };
+        let two = "참여자는 50명이고 예산은 3억 원이다.";
+        assert_eq!(parts(two, "예산은 3억 원이다"), ["참여자는 50명이고 "]);
+        assert_eq!(parts(two, "예산은 3억 원이다."), ["참여자는 50명이고 "]);
+        assert_eq!(parts(two, "참여자는 50명이고"), [" 예산은 3억 원이다."]);
+        // Receipts of the first engine list these.
+        assert_eq!(
+            parts("\"참여자는 50명이고 예산은 3억 원이다.", "참여자는 50명이고"),
+            ["\"", " 예산은 3억 원이다."]
+        );
+        assert_eq!(
+            parts("참여자는 50명이고 예산은 3억 원, \"", "예산은 3억 원,"),
+            ["참여자는 50명이고 ", " \""]
+        );
     }
 }

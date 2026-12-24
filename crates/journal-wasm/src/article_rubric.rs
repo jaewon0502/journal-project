@@ -1,7 +1,7 @@
 use crate::{Answer, Args, Failure, value};
 use journal_review::article_rubric::{
     AssessmentInput, DIMENSIONS, DRAFT_FIELDS, DraftInput, SEVERITY_LABELS, SavedAssessment, VERSION, bind,
-    copy_fields, evaluate, matches, restore_draft, save,
+    carry, copy_fields, evaluate, matches, restore_draft, save,
 };
 use journal_review::source::Source;
 
@@ -20,6 +20,10 @@ pub fn call(name: &str, args: Args) -> Answer {
         }
         "evaluate" => {
             value(evaluate(&args.typed(0)?, &sources()?, SavedAssessment::read(args.value(2)).as_ref()))
+        }
+        "carry" => {
+            let (saved, draft) = (SavedAssessment::read(args.value(2)), DraftInput::read(args.value(3)));
+            value(carry(&args.typed(0)?, &args.typed(1)?, saved.as_ref(), &draft))
         }
         "copyFields" => value(copy_fields(args.value(0))),
         "restoreDraft" => {

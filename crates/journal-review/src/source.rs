@@ -82,6 +82,10 @@ impl Source {
     pub fn title(&self) -> &str {
         self.title.as_deref().unwrap_or_default()
     }
+    /// Whether both are the same version of one source, by every field that a checksum covers.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        CatalogEntry::from(self) == CatalogEntry::from(other)
+    }
     /// The title and the location in the document.
     pub(crate) fn heading(&self) -> String {
         format!("{} {}", self.title(), self.locator)
@@ -138,7 +142,7 @@ impl Source {
 }
 
 /// The fields and their order that the catalogue checksum covers.
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CatalogEntry<'a> {
     id: &'a str,
@@ -171,6 +175,13 @@ impl<'a> From<&'a Source> for CatalogEntry<'a> {
     }
 }
 
+/// The checksum of a list of sources, in any order.
+pub(crate) fn source_key(sources: &[Source]) -> String {
+    let mut ordered: Vec<_> = sources.iter().map(CatalogEntry::from).collect();
+    ordered.sort_by(|a, b| compare(a.id, b.id));
+    digest(&ordered)
+}
+
 /// The checked sources of a workspace, and the checksum of all of them.
 #[derive(Clone, Debug)]
 pub struct Catalog {
@@ -195,9 +206,7 @@ impl Catalog {
             }
             sources.push(source);
         }
-        let mut ordered: Vec<_> = sources.iter().map(CatalogEntry::from).collect();
-        ordered.sort_by(|a, b| compare(a.id, b.id));
-        let key = digest(&ordered);
+        let key = source_key(&sources);
         Ok(Self { sources, key })
     }
     pub fn sources(&self) -> &[Source] {

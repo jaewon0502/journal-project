@@ -13,6 +13,16 @@
     prepare,
     // Rust has no clock in the page.
     decide: (row, decision, sources = []) => call('decide', row, decision, sources, Date.now()),
+    // Sign the verdict of a row again for the present source list. Only the editor asks for this.
+    signAgain: (row, sources = []) => api.decide(row, row.receipt, sources),
+    // The sources behind the mark sourcesChanged of a row: {cited, uncited, added}, or null.
+    markedSources: (article, sources, row) => call('markedSources', article, sources, row),
+    // Whether a fact or a mixed verdict on this text needs reportedFactChecked and contentSourceIds.
+    reportsSpeech: text => call('reportsSpeech', text),
+    // A warning about a content source that tells the speech again, or may do so, or null.
+    retoldSpeechCaution: source => call('retoldSpeechCaution', source.excerpt),
+    // Whether a fact or a mixed verdict on speech with this content source needs contentRecordChecked.
+    needsRecordCheck: source => call('needsRecordCheck', source.excerpt),
     report: prepare,
     filingSourceCaution: (articleText, source) => call('filingSourceCaution', articleText, source &&
       {title:source.title, locator:source.locator, version:source.version, excerpt:source.excerpt}),

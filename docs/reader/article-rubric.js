@@ -14,6 +14,9 @@
     matches: (binding, report) => call('matches', binding, report),
     save: (report, sources, input) => call('save', report, sources, input),
     evaluate: (report, sources, stored = null) => call('evaluate', report, sources, stored),
+    // The ratings and the open edits to hold after a change from the report `before` to `after`.
+    // Both are {report, sources}. They stay as they are when a verdict changed.
+    carry: (before, after, saved, draft) => ({assessment: saved, draft, dropped: [], ...call('carry', before, after, saved, draft)}),
     draftFields: call('draftFields'),
     copyFields: raw => call('copyFields', raw),
     restoreDraft: (report, sources, raw, saved = null) => call('restoreDraft', report, sources, raw, saved)

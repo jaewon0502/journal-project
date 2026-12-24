@@ -1,13 +1,14 @@
 use crate::{Answer, Args, Failure, value};
 use journal_review::address::{is_mock, pdf_page_in_locator, source_target};
 use journal_review::clock::Timestamp;
-use journal_review::decision::DecisionInput;
+use journal_review::decision::{DecisionInput, needs_record_check, retold_speech_caution};
 use journal_review::digest_value;
 use journal_review::error::Error;
 use journal_review::filing::{FilingSource, filing_source_caution};
 use journal_review::numbers::{NumberCheck, unsupported_numbers};
+use journal_review::reading::read;
 use journal_review::receipt::{SOURCES_CHANGED, SavedReceipt, decide};
-use journal_review::report::{Row, prepare};
+use journal_review::report::{Row, marked_sources, prepare};
 use journal_review::source::{Catalog, Source, SourceInput, same_source_document, validate_pdf_binding};
 use journal_source::digest::sha256_text;
 use serde_json::{Value, json};
@@ -33,6 +34,13 @@ pub fn call(name: &str, args: Args) -> Answer {
             let now = Timestamp(args.typed(3)?);
             value(decide(&args.typed::<Row>(0)?, &decision, &catalog, now)?)
         }
+        "markedSources" => {
+            let article: String = args.typed(0)?;
+            value(marked_sources(&article, &Catalog::read(args.value(1))?, &args.typed(2)?))
+        }
+        "reportsSpeech" => value(read(&args.typed::<String>(0)?).speech),
+        "retoldSpeechCaution" => value(retold_speech_caution(&args.typed::<String>(0)?)),
+        "needsRecordCheck" => value(needs_record_check(&args.typed::<String>(0)?)),
         "filingSourceCaution" if args.value(1).is_null() => Ok(Value::Null),
         "filingSourceCaution" => {
             let source: FilingSource = args.typed(1)?;

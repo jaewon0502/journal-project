@@ -3,14 +3,14 @@
 use super::binding::{bind, matches_field};
 use super::dimensions::{DIMENSIONS, Dimension, DimensionInfo};
 use super::rating::{Comparison, Level, Rating, RatingInput, find_row, rating_for, step, trimmed};
-use super::{AssessmentInput, SavedAssessment, by_dimension, save};
+use super::{AssessmentInput, Reviewed, SavedAssessment, by_dimension, save};
 use crate::error::Error;
 use crate::json::number_text;
 use crate::loose::{self, Field, is_truthy, number};
 use crate::report::Report;
 use crate::source::Source;
 use serde::{Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The input fields of a rating form.
 pub const DRAFT_FIELDS: [&str; 12] = [
@@ -119,6 +119,9 @@ pub enum Earlier {
 pub struct DraftRating {
     pub fields: DraftFields,
     pub earlier: Earlier,
+    /// The earlier rating has the mark `Assessment::sources_changed`, and gets it back with
+    /// the rating.
+    pub sources_changed: bool,
 }
 
 impl Serialize for DraftRating {
@@ -132,6 +135,8 @@ impl Serialize for DraftRating {
             previous: Option<&'a Rating>,
             #[serde(skip_serializing_if = "Option::is_none")]
             legacy_previous: Option<Option<&'a DraftFields>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            sources_changed: Option<bool>,
         }
         let (previous, legacy_previous) = match &self.earlier {
             Earlier::None => (None, None),
@@ -139,7 +144,8 @@ impl Serialize for DraftRating {
             Earlier::Fields(fields) => (None, Some(Some(&**fields))),
             Earlier::Unreadable => (None, Some(None)),
         };
-        Flat { fields: &self.fields, previous, legacy_previous }.serialize(serializer)
+        let sources_changed = self.sources_changed.then_some(true);
+        Flat { fields: &self.fields, previous, legacy_previous, sources_changed }.serialize(serializer)
     }
 }
 
@@ -152,6 +158,55 @@ pub struct RatingDraft {
     pub active_id: String,
     #[serde(serialize_with = "by_dimension")]
     pub entries: Vec<(Dimension, DraftRating)>,
+}
+
+/// What remains of the open edits after the source list changed.
+#[derive(Default)]
+pub(super) struct CarriedDraft {
+    pub draft: Option<RatingDraft>,
+    /// The earlier ratings that hold although their edit does not, with their mark.
+    pub returned: Vec<(Dimension, RatingInput, bool)>,
+    /// The dimensions that lost their edit or their earlier rating.
+    pub lost: Vec<Dimension>,
+}
+
+impl RatingDraft {
+    /// Check each edit and the rating that it replaces on their own: `holds` accepts one whose
+    /// citations did not change.
+    pub(super) fn carry(
+        &self,
+        after: &Reviewed,
+        list_changed: bool,
+        holds: impl Fn(&RatingInput) -> bool,
+    ) -> CarriedDraft {
+        let mut draft = DraftInput::read(&json!(self));
+        draft.binding = Field::Given(bind(&after.report));
+        let (mut returned, mut lost) = (vec![], vec![]);
+        draft.entries.retain_mut(|(id, entry)| {
+            let edit_holds = holds(&loose::read(&json!(entry.fields)));
+            let had_earlier = entry.previous.is_some() || entry.legacy_previous.is_some();
+            entry.previous = entry.previous.take().filter(&holds);
+            entry.legacy_previous = entry.legacy_previous.take().filter(&holds);
+            let earlier_holds = entry.previous.is_some() || entry.legacy_previous.is_some();
+            entry.sources_changed |= list_changed;
+            if !edit_holds || (had_earlier && !earlier_holds) {
+                lost.push(*id);
+            }
+            if edit_holds {
+                return true;
+            }
+            if let Some(rating) = entry.previous.take() {
+                returned.push((*id, rating, entry.sources_changed));
+                return false;
+            }
+            // An earlier rating with one source only fills the form.
+            let legacy = entry.legacy_previous.as_ref().map(DraftFields::from);
+            let has_legacy = legacy.is_some();
+            entry.fields = legacy.unwrap_or_default();
+            has_legacy
+        });
+        CarriedDraft { draft: restore_draft(&after.report, &after.sources, &draft, None), returned, lost }
+    }
 }
 
 /// Open edits as a work file holds them, before any check.
@@ -169,6 +224,7 @@ struct EntryInput {
     added_source_binding: Field<String>,
     /// An earlier rating with one source, as form fields.
     legacy_previous: Option<RatingInput>,
+    sources_changed: bool,
 }
 
 impl DraftInput {
@@ -195,6 +251,7 @@ impl EntryInput {
             previous: truthy("previous").map(loose::read),
             added_source_binding: Field::from(entry["addedSourceBinding"].as_str().map(str::to_owned)),
             legacy_previous: truthy("legacyPrevious").map(one_source_rating),
+            sources_changed: entry["sourcesChanged"] == true,
         })
     }
 }
@@ -264,8 +321,8 @@ fn restore_entry(
     let mut earlier = Earlier::None;
     if let Some(previous) = &entry.previous {
         let input = AssessmentInput {
-            core_row_ids: vec![],
             ratings: vec![(dimension.id().to_owned(), previous.clone())],
+            ..AssessmentInput::default()
         };
         match save(report, sources, Some(&input)).map(|mut saved| saved.ratings.pop()) {
             Ok(Some((_, rating))) => earlier = Earlier::Rating(rating),
@@ -278,7 +335,8 @@ fn restore_entry(
     {
         earlier = as_fields(legacy);
     }
-    Some(DraftRating { fields: fields.clone(), earlier })
+    let sources_changed = entry.sources_changed && matches!(earlier, Earlier::Rating(_));
+    Some(DraftRating { fields: fields.clone(), earlier, sources_changed })
 }
 
 /// The open edits that still fit the report.
@@ -306,7 +364,10 @@ pub fn restore_draft(
     if let Some(legacy) = standards.and_then(|rating| prior_standards_draft(report, sources, rating)) {
         let earlier = Earlier::Fields(Box::new(legacy.clone()));
         match entries.iter_mut().find(|(id, _)| *id == Dimension::Standards) {
-            None => entries.push((Dimension::Standards, DraftRating { fields: legacy, earlier })),
+            None => {
+                let entry = DraftRating { fields: legacy, earlier, sources_changed: false };
+                entries.push((Dimension::Standards, entry));
+            }
             Some((_, entry)) if matches!(entry.earlier, Earlier::None | Earlier::Unreadable) => {
                 entry.earlier = earlier;
             }
@@ -321,7 +382,6 @@ pub fn restore_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_form_holds_text_only() {

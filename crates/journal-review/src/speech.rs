@@ -1,15 +1,18 @@
 //! Compares the words of quoted speakers across sources.
 
 mod claim;
+mod retold;
 mod scope;
+mod telling;
 
 use crate::source::{Catalog, Source};
-use crate::verdict::Judgment;
 pub(crate) use claim::single_assertion;
 use journal_source::js::{Caps, nfc, trim, trim_end};
 use journal_source::re;
+pub use retold::{Retelling, retelling};
 pub(crate) use scope::SpeechScope;
 use std::collections::HashSet;
+pub(crate) use telling::Telling;
 
 /// `고 말했다.` or another ending that only reports the words before it.
 pub(crate) fn only_reports(ending: &str) -> bool {
@@ -120,15 +123,14 @@ fn speech_turns(source: &Source) -> Vec<Option<String>> {
 pub(crate) const REPEATED_SPEECH_NOTE: &str = "같은 화자 표기의 발언만 다시 전한 발췌입니다. 발언 내용을 확인할 명부·결산표·현장 기록 등 다른 원자료를 선택하세요.";
 
 /// Whether a content source only repeats turns of the cited speech.
-pub(crate) fn repeats_speech(judgment: &Judgment, catalog: &Catalog) -> bool {
-    let content_ids = judgment.content_source_ids();
+pub(crate) fn repeats_speech(content_ids: &[String], speech_ids: &[String], catalog: &Catalog) -> bool {
     if content_ids.is_empty() {
         return false;
     }
     // A transcript may include headings and procedural notes. On the content side, every
     // line must be an identified turn before ruling out independently reported evidence.
     let turns = |id: &String| catalog.get(id).map(speech_turns).unwrap_or_default();
-    let known: HashSet<String> = judgment.source_ids.iter().flat_map(turns).flatten().collect();
+    let known: HashSet<String> = speech_ids.iter().flat_map(turns).flatten().collect();
     !known.is_empty()
         && content_ids.iter().map(turns).any(|turns| {
             !turns.is_empty()

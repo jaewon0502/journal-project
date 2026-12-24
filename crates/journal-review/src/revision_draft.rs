@@ -59,7 +59,7 @@ fn checked_correction(row: &Row) -> Option<(&str, &str)> {
         && row.status == RowStatus::Decided(Status::Contradicted)
         && receipt.body.row_id == row.id
         && !receipt.body.binding.is_empty()
-        && receipt.body.binding == row.binding
+        && (receipt.body.binding == row.binding || row.sources_changed)
         && !receipt.body.article_binding.is_empty()
         && receipt.body.article_binding == row.article_binding
         && !receipt.checksum.is_empty();

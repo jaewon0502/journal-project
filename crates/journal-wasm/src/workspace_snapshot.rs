@@ -1,6 +1,6 @@
 use crate::factcheck_engine::is_mock_source;
 use crate::{Answer, Args, Failure, value};
-use journal_review::receipt::SavedReceipt;
+use journal_review::receipt::{Receipt, SavedReceipt};
 use journal_review::source::{Catalog, Source, SourceInput};
 use journal_review::workspace_snapshot::{
     DecisionDraft, SCHEMA, SOURCE_FIELDS, WorkFile, active_report, blind_tag, draft_changes_saved,
@@ -43,6 +43,7 @@ pub fn call(name: &str, args: Args) -> Answer {
             let draft = DecisionDraft::deserialize(draft).map_err(|e| Failure::Untyped(e.to_string()))?;
             value(draft_changes_saved(&draft, &previous))
         }
+        "sameRecord" => value(args.typed::<Receipt>(0)?.same_record(&args.typed(1)?)),
         "review" => {
             let sources: Vec<Source> = args.typed(1)?;
             value(review(&args.typed(0)?, &sources, args.value(2), args.value(3)))

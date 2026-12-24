@@ -1,6 +1,6 @@
 //! Counts how much of an article the evidence supports.
 
-use crate::report::{Report, Row};
+use crate::report::{Report, Row, is_unset};
 use crate::verdict::{Content, RowStatus, Verdict};
 use serde::Serialize;
 
@@ -38,7 +38,7 @@ fn classify(row: &Row) -> ClassifiedRow {
     let current = row.receipt.as_ref().filter(|receipt| {
         !pending
             && receipt.body.row_id == row.id
-            && receipt.body.binding == row.binding
+            && (receipt.body.binding == row.binding || row.sources_changed)
             && row.status == RowStatus::Decided(receipt.body.judgment.status())
     });
     let Some(receipt) = current else {
@@ -93,6 +93,9 @@ pub struct Accuracy {
     pub core_limited: Vec<String>,
     pub rows: Vec<ClassifiedRow>,
     pub summary: String,
+    /// The excluded rows that make no claim. The others are judgments.
+    #[serde(skip_serializing_if = "is_unset")]
+    pub no_claim_count: usize,
 }
 
 /// The supported rows where only a part was checked.
@@ -161,13 +164,17 @@ pub(super) fn accuracy_for(report: &Report, core_rows: &[String]) -> Accuracy {
         core_limited: core_limited.cloned().collect(),
         rows,
         summary: String::new(),
+        no_claim_count: recorded(|verdict| matches!(verdict, Verdict::NoClaim)),
     };
-    accuracy.summary = summarize(&accuracy, &limited);
+    let core_no_claim = report.rows.iter().any(|row| {
+        accuracy.core_excluded.contains(&row.id) && recorded_verdict(row) == Some(&Verdict::NoClaim)
+    });
+    accuracy.summary = summarize(&accuracy, &limited, core_no_claim);
     accuracy
 }
 
 /// The counts in words, core rows first.
-fn summarize(accuracy: &Accuracy, limited: &Limited) -> String {
+fn summarize(accuracy: &Accuracy, limited: &Limited, core_no_claim: bool) -> String {
     let &Accuracy { supported, adjudicated, unresolved, quoted_conflict, total, .. } = accuracy;
     let mut summary = vec![];
     let mut add = |ids: &[String], text: fn(usize) -> String| {
@@ -182,9 +189,16 @@ fn summarize(accuracy: &Accuracy, limited: &Limited) -> String {
         )
     });
     add(&accuracy.core_unresolved, |n| format!("지정한 핵심 항목 {n}개는 판단이 남아 있습니다."));
-    add(&accuracy.core_excluded, |n| {
-        format!("지정한 핵심 항목 {n}개는 의견·평가로 두 비율의 분모에서 제외했습니다.")
-    });
+    let excluded: fn(usize) -> String = if core_no_claim {
+        |n| {
+            format!(
+                "지정한 핵심 항목 {n}개는 의견·평가이거나 확인할 주장이 없어 두 비율의 분모에서 제외했습니다."
+            )
+        }
+    } else {
+        |n| format!("지정한 핵심 항목 {n}개는 의견·평가로 두 비율의 분모에서 제외했습니다.")
+    };
+    add(&accuracy.core_excluded, excluded);
     add(&accuracy.core_limited, |n| {
         format!("지정한 핵심 항목 {n}개는 사실 구절 또는 발언 사실만 근거로 확인했습니다.")
     });
@@ -222,9 +236,44 @@ fn summarize(accuracy: &Accuracy, limited: &Limited) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::Timestamp;
+    use crate::decision::DecisionInput;
+    use crate::receipt::{SavedReceipt, decide, restore};
     use crate::report::prepare;
     use crate::source::Catalog;
+    use crate::verdict::Status;
     use serde_json::json;
+
+    #[test]
+    fn a_row_without_a_claim_is_reviewed_and_left_out() {
+        let source = json!({"id": "a", "url": "https://a.example/", "locator": "1쪽", "version": "확정", "excerpt": "참여자 50명"});
+        let catalog = Catalog::read(&json!([source])).unwrap_or_else(|error| panic!("{error}"));
+        let text = "참여자는 50명이다.\n\n사진=해솔도서관 제공";
+        let mut report = prepare(text, &catalog, &[]);
+        report.rows[1].allowed_statuses.push(Status::NoClaim);
+        let mut receipts = vec![];
+        for (row, input) in report.rows.iter_mut().zip([
+            json!({"status": "fact", "sourceIds": ["a"], "reason": "대조했다", "acknowledged": true}),
+            json!({"status": "no-claim", "sourceIds": [], "reason": "사진 출처 표시다", "acknowledged": true}),
+        ]) {
+            let receipt = decide(row, &DecisionInput::read(&input), &catalog, Timestamp(0));
+            receipts.push(json!(receipt.unwrap_or_else(|error| panic!("{error}"))));
+        }
+        let saved = SavedReceipt::read_all(&json!(receipts)).unwrap_or_else(|error| panic!("{error}"));
+        for (row, receipt) in report.rows.iter_mut().zip(&saved) {
+            restore(row, &[receipt], &catalog);
+            row.needs_review = row.is_unfinished();
+        }
+        let report = crate::report::Report::new(text, report.rows);
+        assert_eq!((report.no_claim_count, report.pending_count, report.complete), (1, 0, true));
+        let accuracy = accuracy_for(&report, &[report.rows[1].id.clone()]);
+        assert_eq!((accuracy.supported, accuracy.total, accuracy.accuracy_pct), (1, 1, Some(100.0)));
+        assert_eq!((accuracy.excluded, accuracy.no_claim_count), (1, 1));
+        assert!(accuracy.summary.contains("확인할 주장이 없어"));
+        assert!(
+            !json!(accuracy_for(&prepare("끝났다.", &catalog, &[]), &[])).to_string().contains("noClaim")
+        );
+    }
 
     #[test]
     fn a_new_review_has_no_rates_to_report() {

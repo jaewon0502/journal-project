@@ -409,7 +409,7 @@ test('과거 재인용 판정을 열면 원발언만 초안에 남고 저장 파
     assert.equal(fresh.reason,old.reason);
     assert.equal(fresh.contentSourceIds,undefined);
     await loadWorkspace(p,{...archived,...extra,receipts:[fresh],sources:[...expanded,{...ledger,id:'amendment',excerpt:'후속 정정 공지'}]});
-    assert.match(p.el('prior-note').textContent,/이전 판단을 초안.+자료 목록이 달라졌습니다/);
+    assert.match(p.el('prior-note').textContent,/자료가 추가되거나 바뀌었습니다.+다시 보세요/);
     assert.doesNotMatch(p.el('prior-note').textContent,/재인용|귀속 판단 이유만/);
     const working = {...cached.data,contentSourceIds:['ledger'],contentReason:'서명한 50명을 셌다.'};
     await loadWorkspace(p,{...archived,...extra,sources:[...archived.sources,ledger],rowDrafts:[{rowId:old.rowId,data:working}]});
