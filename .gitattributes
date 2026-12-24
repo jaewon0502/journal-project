@@ -1,0 +1,3 @@
+# Generated, and compared byte by byte with crates/journal-wasm/core.js inside.
+docs/reader/journal-core.js -text -diff linguist-generated
+crates/journal-wasm/core.js text eol=lf

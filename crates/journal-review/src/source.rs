@@ -2,9 +2,9 @@
 
 use crate::address::{Location, is_public_web, origin_address, physical_page, source_target};
 use crate::error::{Result, refuse};
-use crate::json::digest;
+use crate::json::{compare, digest};
 use crate::loose::{self, Field};
-use journal_source::js::{compare, trim};
+use journal_source::js::trim;
 use journal_source::re;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

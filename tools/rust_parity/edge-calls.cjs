@@ -1,7 +1,8 @@
 // Print hand-written calls for refusals and branches that tests and sessions rarely reach.
 'use strict';
 const path = require('node:path');
-const {encode, review} = require('./codec.cjs');
+const {encode, review, clockAt, setClock} = require('./codec.cjs');
+setClock(() => clockAt(0));
 const [engine, , snapshot, rubric] = review.map(name => require(path.join(__dirname, 'reference', name + '.js')));
 const call = (module, fn, ...args) => process.stdout.write(JSON.stringify({module, fn, args: args.map(encode)}) + '\n');
 const E = 'factcheck-engine', W = 'workspace-snapshot', R = 'article-rubric', C = 'field-citation', V = 'revision-draft';
@@ -218,3 +219,30 @@ for (const start of [0, emoji, emoji + 1, corrected.article.length]) for (const 
 const twice = {...corrected, rows: [...corrected.rows, {...first, id: 'copy', receipt: {...first.receipt, rowId: 'copy'}}]};
 call(V, 'proposals', twice);
 for (const item of require('./reference/revision-draft.js').proposals(twice)) call(V, 'apply', twice, [item]);
+
+// Half of a surrogate pair in an address, or in a source id, which decides an order.
+// check-page.sh asks these calls, because a Rust string cannot hold them.
+const [high, low] = ['\ud83d', '\ude00'], broken = part => source('half', '사업비는 10억 원이다.', {url: `https://council.example/${part}.pdf#page=2`, originUrl: `https://origin.example/?id=${part}`});
+for (const part of [high, low, `가${high}나`, `😀${low}`]) {
+  for (const [module, fn] of [[E, 'sourceTarget'], [E, 'isMock'], [W, 'sourceDefaults'], [W, 'sourceIdentity'], [C, 'fromSource']]) call(module, fn, broken(part));
+  call(E, 'sameSourceDocument', [broken(high), broken(part)], broken(high), broken(part));
+}
+// A quote that starts or ends inside an emoji, in a rating to save, a saved one and one in a draft.
+const smiling = '😀 사업비는 10억 원이다.', smile = [source('smile', '결산 사업비 10억 원 😀')], shown = engine.prepare(smiling, smile);
+const whole = {level: 0, rowId: shown.rows[0].id, quote: smiling, sourceId: 'smile', sourceQuote: smile[0].excerpt, reason: '두 구절을 비교했다.', impact: '', direction: ''};
+for (const part of [{quote: smiling.slice(1)}, {sourceQuote: smile[0].excerpt.slice(0, -1)}]) {
+  const ratings = {wording: {...whole, ...part}, omission: whole}, kept = rubric.save(shown, smile, {coreRowIds: [], ratings});
+  const typed = {binding: rubric.bind(shown), activeId: 'wording', entries: {wording: {...rubric.copyFields(ratings.wording), previous: kept.ratings.wording}}};
+  call(R, 'save', shown, smile, {coreRowIds: [], ratings});
+  call(R, 'evaluate', shown, smile, kept);
+  call(R, 'restoreDraft', shown, smile, typed, kept);
+  call(W, 'review', shown, smile, kept, typed);
+  call(W, 'read', {...work, article: smiling, articleDraft: smiling, sources: smile, receipts: [], rowDrafts: [], articleAssessment: kept, articleAssessmentDraft: typed});
+}
+const facts = '사업비는 10억 원이다.';
+for (const ids of [[low, high], [high, low], ['😀', high], [low, '\ue000', high]]) for (const excerpt of [facts, '무관한 문장이다.']) {
+  const listed = ids.map((id, i) => source(`b${id}`, excerpt, {url: `https://a.example/${i}.pdf`})), {rows: [row]} = engine.prepare(facts, listed, []);
+  const decision = {status: 'fact', sourceIds: listed.map(s => s.id).reverse(), reason: '원자료와 대조했다.', acknowledged: true};
+  call(E, 'prepare', facts, listed, []);
+  call(E, 'decide', row, decision, listed);
+}

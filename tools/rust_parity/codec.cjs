@@ -32,4 +32,15 @@ const modules = [...evidence, ...review];
 const fileOf = name => (evidence.includes(name) ? `evidence-${name}` : name) + '.js';
 // Both sides answer call number `line` at this time, in milliseconds.
 const clockAt = line => Date.UTC(2026, 0, 2, 3, 4, 5, 6) + line * 86_399_001;
-module.exports = {encode, decode, evidence, review, modules, fileOf, clockAt};
+// Let `now()` give the time from here on. The generators need it too, so that a seed gives the same calls again.
+function setClock(now) {
+  globalThis.Date = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [now()])); }
+    static now() { return now(); }
+  };
+}
+// docs/reader/evidence-finder.js returns the search as it is for a blank phrase and for the query itself.
+// Rust never gets such a call.
+const unasked = ({module, fn, args: [, query, phrase]}) => module === 'finder' && fn === 'withSourcePhrase'
+  && typeof query === 'string' && typeof phrase === 'string' && ['', query.trim()].includes(phrase.trim());
+module.exports = {encode, decode, evidence, review, modules, fileOf, clockAt, setClock, unasked};

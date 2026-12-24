@@ -2,13 +2,12 @@
 
 use crate::address::source_target;
 use crate::error::Result;
-use crate::json::stringify;
+use crate::json::{parse_url, stringify};
 use crate::loose::Field;
 use crate::source::{Source, SourceInput};
 use journal_source::js::{compare, unique};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use url::Url;
 
 /// The fields of the source form.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -67,7 +66,7 @@ pub fn source_defaults(source: &SourceInput) -> Result<SourceDefaults> {
 }
 
 fn without_fragment(address: &str) -> Result<String> {
-    let mut url = Url::parse(address)?;
+    let mut url = parse_url(address)?;
     url.set_fragment(None);
     Ok(url.into())
 }

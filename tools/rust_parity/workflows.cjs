@@ -3,7 +3,8 @@
 // The original JavaScript plays it, so that later calls get checksums and reports that fit.
 'use strict';
 const fs = require('node:fs'), path = require('node:path');
-const {encode, decode, review} = require('./codec.cjs');
+const {encode, decode, review, clockAt, setClock} = require('./codec.cjs');
+setClock(() => clockAt(0));
 const [file, rounds, seed = '1'] = process.argv.slice(2);
 const {random, pick, chance, edit} = require('./variations.cjs')(seed);
 const [engine, citation, snapshot, rubric, revision] = review.map(name => require(path.join(__dirname, 'reference', name + '.js')));

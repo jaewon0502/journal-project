@@ -4,6 +4,7 @@ mod budget;
 mod caution;
 mod index;
 
+use crate::json::compare;
 use crate::period::Period;
 use crate::phase::{Phase, agreement, budget_phase, claim_phase, revision_phase};
 use crate::source::Source;
@@ -14,7 +15,7 @@ pub(crate) use index::Index;
 use index::IndexedSource;
 use journal_source::fiscal;
 use journal_source::fiscal_table::{self, AmountMatch, RateMatch};
-use journal_source::js::{compare, length, unique};
+use journal_source::js::{length, unique};
 use journal_source::re;
 use serde::{Deserialize, Serialize};
 

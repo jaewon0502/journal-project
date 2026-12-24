@@ -3,13 +3,13 @@
 use crate::clock::{Timestamp, is_iso_date};
 use crate::decision::{DecisionInput, RefusalKind, judge, require_independent};
 use crate::error::{Error, Result, refuse};
-use crate::json::digest;
+use crate::json::{compare, digest};
 use crate::loose::{self, Field};
 use crate::report::{AttributionDraft, Row};
 use crate::source::Catalog;
 use crate::speech::{REPEATED_SPEECH_NOTE, repeats_speech};
 use crate::verdict::{Judgment, RowStatus};
-use journal_source::js::{compare, unique};
+use journal_source::js::unique;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
