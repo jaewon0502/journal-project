@@ -7,13 +7,16 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-KEY_NAMES = '|'.join(['(?i:serviceKey|crtfc_key)'] +
+# Code hands these two on under the name of a variable, which has no digit: {serviceKey: service_key}.
+KEY_NAMES = '|'.join([r'(?i:serviceKey|crtfc_key)(?!["\']?[ \t]*[:=][ \t]*[A-Za-z_]{1,30}(?![\w+/%=-]))'] +
                      re.findall(r'^([A-Z][A-Z0-9_]*)=', (ROOT / 'env.example').read_text(encoding='utf-8'), re.M))
 PATTERNS = {
     'environment_path': re.compile(r'/(?:work' + r'space|tmp|home/agent)/'),
     # A web address may have a folder of the same name, so the path has to start here. In both patterns only
     # ASCII letters belong to a word, because Korean ones stand beside a path or a key without a space.
-    'home_path': re.compile(r'(?<![\w.~%-])/(?:Users/[^/\s"\'`<>{}$*|]|home/[^/\s"\'`<>{}$*|]+/)|\b[A-Za-z]:(?:\\{1,2}|/)Users(?:\\|/)', re.A),
+    # A disk of another computer, /Volumes/<disk> or /mnt/c, holds home folders too.
+    'home_path': re.compile(r'(?<![\w.~%-])/(?:(?:Volumes/[^/\n"\'`<>{}$*|]+/|mnt/[A-Za-z]/)?Users/[^/\s"\'`<>{}$*|]|home/[^/\s"\'`<>{}$*|]+/)'
+                            r'|(?:(?<![\w.~%-])|(?<=%[0-9A-Fa-f]{2}))%2[Ff]Users%2[Ff][^\s"\'`<>{}$*|]|\b[A-Za-z]:(?:\\{1,2}|/)Users(?:\\|/)', re.A),
     # Any value counts after an equals sign. A type or a word after a colon is shorter than a key, and code
     # that reads a key goes on with a dot or a bracket. A run of 16 letters and digits is a key whatever
     # signs or Korean words stand between: os.environ['NAME'] = , or the next cell of a table.
@@ -48,14 +51,15 @@ def check(root):
     errors = []
     checked = 0
     for path in published_files(root):
-        if not path.is_file():
+        if not path.is_file() and not path.is_symlink():
             continue
         rel = path.relative_to(root).as_posix()
         if path.suffix.lower() in FORBIDDEN_SUFFIXES or path.name.startswith('.env') or 'prompts' in path.relative_to(root).parts:
             errors.append(f'{rel}: excluded public artifact type')
             continue
         try:
-            text = path.read_text(encoding='utf-8')
+            # Git stores the target of a link, not what it leads to.
+            text = os.readlink(path) + '/' if path.is_symlink() else path.read_text(encoding='utf-8')
         except UnicodeError:
             errors.append(f'{rel}: unreviewed binary')
             continue

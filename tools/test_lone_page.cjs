@@ -52,6 +52,21 @@ test('파일 하나만 열면 폴더가 필요하다고 알리고, 단추를 눌
   }
 });
 
+test('어느 스크립트가 빠져도 알리고, 화면이 일부만 작동할 수 있다고 적는다', async t => {
+  const names = [...readFileSync(path.join(folder, 'factcheck.html'), 'utf8').matchAll(/<script src="([^"]+)"/gu)].map(found => found[1]);
+  const listed = [];
+  for (const name of names) {
+    const w = await open(t, 'factcheck.html', file => file !== name);
+    assert.match(notice(w)?.textContent || '', /이 화면이 제대로 작동하지 않습니다/, name);
+    w.document.getElementById('article').value = '예산은 3억 원이다.';
+    w.document.getElementById('article-form').requestSubmit();
+    if (w.document.querySelectorAll('#row-list button').length) listed.push(name);
+    assert.equal(w.document.getElementById('article').value, '예산은 3억 원이다.', name);
+  }
+  // The list is made without some files and not without others, so neither the notice nor the manual may promise one of them.
+  assert.ok(listed.includes('evidence-trend.js') && !listed.includes('journal-core.js'), listed.join());
+});
+
 test('잘린 파일이 있어도 알리고, 단추를 눌러도 붙여 넣은 글이 남는다', async t => {
   for (const cut of ['journal-core.js', 'factcheck-ui.js']) {
     const w = await open(t, 'factcheck.html', () => true, cut);
