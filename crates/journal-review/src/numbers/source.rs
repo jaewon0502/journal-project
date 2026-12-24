@@ -445,6 +445,30 @@ pub(super) fn words(text: &str, range: Range<usize>, figures: &[Figure], compare
     names
 }
 
+/// The words of the titles: 화재 발생 현황 보고, and no sentence such as 2025년 별관을 개관했다. The
+/// cells of a header are names of their amounts already.
+pub(super) fn title_words(source: &Source) -> Vec<String> {
+    let mut titles = vec![];
+    for line in lines(&source.text) {
+        let mut from = line.start;
+        let ends = re!(r"[.!?]\s").match_all(&source.text[line.clone()]);
+        let ends: Vec<usize> = ends.iter().map(|end| line.start + end.start()).chain([line.end]).collect();
+        for to in ends {
+            let title = &source.text[from..to];
+            let told = source.figures[within(&source.figures, &(from..to))].iter();
+            let year = |figure: &Figure| figure.date().is_some_and(|(_, part)| part == dates::Part::Year);
+            if !title.contains(['|', '\t'])
+                && !re!(r"[다요죠까]\.?\s*$").test(title)
+                && !told.clone().any(|figure| counts(figure) || year(figure))
+            {
+                titles.extend(words(&source.text, from..to, &source.figures, true));
+            }
+            from = to;
+        }
+    }
+    titles
+}
+
 /// The word that says what the counted ones do, with its end: 40%가 반대했다, 3명은 중상이다.
 pub(super) fn name_after(tail: &str) -> Option<(&str, usize)> {
     let word = re!(r"^[은는이가]\s([가-힣]{2,}?)(?:[하했한할해되됐된돼]|이다|이었|였|으로|로|에|(?=[,.]|$))")

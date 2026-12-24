@@ -32,7 +32,11 @@
     pdfPageInLocator: (locator, page) => call('pdfPageInLocator', locator, String(page)),
     // Advice beside a row, in UTF-16 offsets. It never changes a verdict.
     unsupportedNumbers: (sentence, excerpts = []) => call('unsupportedNumbers', sentence, excerpts),
-    numberCheck: (sentence, excerpts = []) => call('numberCheck', sentence, excerpts),
+    // The date of the article tells which years 지난해 and 올해 are. The call without it stays the same.
+    numberCheck: (sentence, excerpts = [], articleDate) =>
+      call('numberCheck', sentence, excerpts, ...(articleDate ? [articleDate] : [])),
+    // The year of a date such as '2026-05-04 지면 12면', or null.
+    articleYear: date => call('articleYear', date),
     sameSourceDocument: (sources, a, b) => call('sameSourceDocument', sources, a, b),
     // JSON.stringify escapes half of a surrogate pair, so the checksum keeps it.
     digestValue: value => sha256Text(JSON.stringify(value)),

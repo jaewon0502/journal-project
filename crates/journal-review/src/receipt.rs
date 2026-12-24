@@ -28,7 +28,7 @@ const RULES_NOTE: &str =
 const LIST_CHANGED_TOO: &str = " 자료 목록도 달라졌습니다. 추가·변경된 자료를 확인하세요.";
 
 /// The note of a verdict that a change of the source list has undone.
-const LINKED_NOTE: &str = "자료가 추가되거나 바뀌면서 발언 자료와 내용 자료가 같은 문서임이 드러났습니다. 독립된 원자료로 다시 확인하세요.";
+const LINKED_NOTE: &str = "자료가 추가되거나 바뀌면서 원발언과 내용 근거가 같은 문서임이 드러났습니다. 독립된 원자료로 다시 확인하세요.";
 
 /// The refusal of a verdict on a row that was made with other sources.
 pub const SOURCES_CHANGED: &str = "근거가 달라졌습니다. 현재 자료로 항목을 다시 열어 주세요.";

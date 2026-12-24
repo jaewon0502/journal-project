@@ -7,6 +7,7 @@ use journal_source::re;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 /// The names of a sentence. A set of them is a number with a bit for each.
 pub(super) struct Vocabulary {
@@ -47,6 +48,7 @@ impl Vocabulary {
 }
 
 /// An amount of the excerpts.
+#[derive(Clone)]
 pub(super) struct Term<'s> {
     pub amount: &'s Amount,
     pub place: &'s Place,
@@ -66,6 +68,8 @@ pub(super) struct Term<'s> {
     pub dated: bool,
     pub end: usize,
     pub start: usize,
+    /// The calendar year beside it, once a sentence with 지난해 asks.
+    pub calendar: OnceLock<Option<u32>>,
 }
 
 pub(super) fn terms<'s>(sources: &'s [Rc<Source>], vocabulary: &Vocabulary) -> Vec<Term<'s>> {
@@ -96,6 +100,7 @@ pub(super) fn terms<'s>(sources: &'s [Rc<Source>], vocabulary: &Vocabulary) -> V
                 total,
                 start: found.range.start,
                 end: found.range.end,
+                calendar: OnceLock::new(),
             }));
         }
     }

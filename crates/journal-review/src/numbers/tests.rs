@@ -1,6 +1,11 @@
 use super::*;
 use serde_json::json;
 
+/// The check of an article without a date.
+fn unsupported_numbers(sentence: &str, excerpts: &[String]) -> NumberCheck {
+    super::unsupported_numbers(sentence, excerpts, None)
+}
+
 /// The notes of a sentence as `words:reason`.
 fn notes(sentence: &str, excerpt: &str) -> String {
     let check = unsupported_numbers(sentence, &[excerpt.to_owned()]);
@@ -30,11 +35,26 @@ fn expect(cases: &[(&str, &str, &str)]) {
 
 #[test]
 fn a_note_has_the_names_of_the_page() {
-    let reasons =
-        [Reason::Missing, Reason::Unit, Reason::Label, Reason::OtherItem, Reason::Direction, Reason::NoYear];
-    assert_eq!(json!(reasons), json!(["missing", "unit", "label", "other-item", "direction", "no-year"]));
-    let note = Unsupported { start: 5, end: 8, text: "50명".into(), reason: Reason::Missing };
+    let reasons = [
+        Reason::Missing,
+        Reason::Unit,
+        Reason::Label,
+        Reason::OtherItem,
+        Reason::Direction,
+        Reason::NoYear,
+        Reason::OtherYear,
+    ];
+    let names = ["missing", "unit", "label", "other-item", "direction", "no-year", "other-year"];
+    assert_eq!(json!(reasons), json!(names));
+    let (text, reason) = ("50명".to_owned(), Reason::Missing);
+    let note = Unsupported { start: 5, end: 8, text, reason, year: None, found: None, how: None };
     assert_eq!(json!(note), json!({"start": 5, "end": 8, "text": "50명", "reason": "missing"}));
+    let (year, found, how) =
+        (Some("2025년".into()), Some("2026년".into()), Some("90명 - 40명 = 50명".into()));
+    let note = Unsupported { reason: Reason::OtherYear, year, found, how, ..note };
+    let named = json!({"start": 5, "end": 8, "text": "50명", "reason": "other-year", "year": "2025년",
+        "found": "2026년", "how": "90명 - 40명 = 50명"});
+    assert_eq!(json!(note), named);
 }
 
 #[test]
@@ -990,4 +1010,331 @@ fn a_calculation_names_the_year_of_its_values() {
     ] {
         assert_eq!(how(sentence, excerpt), [expected], "{sentence}");
     }
+}
+
+/// The notes and the calculations of a sentence in an article of 4 May 2026.
+fn dated(sentence: &str, excerpt: &str) -> String {
+    let check = super::unsupported_numbers(sentence, &[excerpt.to_owned()], Some("2026-05-04"));
+    let note = |note: &Unsupported| {
+        let year = note.year.as_ref().map_or(String::new(), |year| format!(" {year}"));
+        format!("{}:{}{year}", note.text, json!(note.reason).as_str().unwrap())
+    };
+    let calculated = check.calculated.iter().map(|c| c.how.clone());
+    check.unsupported.iter().map(note).chain(calculated).collect::<Vec<_>>().join(", ")
+}
+
+const YEARS: &str = "구분\t2023년\t2024년\t2025년\t2026년\n관광객(만 명)\t120\t150\t181\t200\n예산(억 원)\t43\t47\t52\t61\n사고(건)\t310\t280\t263\t240";
+
+#[test]
+fn a_value_of_another_year_has_a_note() {
+    let prose = "관광객은 2024년 150만 명, 2025년 181만 명이었다. 예산은 2025년 52억 원에서 2026년 61억 원으로 늘었다.";
+    for (sentence, excerpt, expected) in [
+        ("지난해 관광객은 150만 명이었다.", YEARS, "150만 명:other-year 2025년"),
+        ("작년 관광객은 150만 명을 기록했다.", prose, "150만 명:other-year 2025년"),
+        ("재작년 사고는 263건이었다.", YEARS, "263건:other-year 2024년"),
+        ("올해 예산은 52억 원이다.", YEARS, "52억 원:other-year 2026년"),
+        ("지난해 관광객은 181만 명이었다.", YEARS, ""),
+        ("재작년 사고는 280건이었다.", YEARS, ""),
+        (
+            "재작년 화재는 1926건이었다.",
+            "2025년 한 해 동안 불은 1,926건 났다. 2024년에는 화재가 2,087건 났다.",
+            "1926건:other-year 2024년",
+        ),
+        (
+            "지난해 5월 공장 하루 생산량은 95톤이다.",
+            "[연혁]\n2024. 5. 2공장 준공, 하루 생산량 95톤",
+            "95톤:other-year 2025년",
+        ),
+        (
+            "올가을 축제에는 52만 명이 다녀갔다.",
+            "억새 축제 집계표\n개최 연도\t기간\t방문객\n2025\t10.18.~10.27.\t52만 명\n2026\t10.17.~10.26.\t61만 명",
+            "52만 명:other-year 2026년",
+        ),
+        // The year at the head of a line is one of its whole list.
+        (
+            "지난해 방문자는 148만 명이었다.",
+            "2024년: 대출 612,000권, 방문자 1,480,000명\n2025년: 대출 587,000권, 방문자 1,530,000명",
+            "148만 명:other-year 2025년",
+        ),
+        ("지난해 방문자는 148만 명이었다.", "2024년: 대출 612,000권, 2025년 방문자 1,480,000명", ""),
+        (
+            "지난해 보급된 전기차는 2968대다.",
+            "연도\t전기차 보급(대)\n2024\t2,968\n2025\t4,105",
+            "2968대:other-year 2025년",
+        ),
+        // The excerpt has no year for the value, or the value of two years.
+        ("지난해 관광객은 150만 명이었다.", "관광객 150만 명", ""),
+        ("지난해 관광객은 150만 명이었다.", "관광객 2024년 150만 명, 2025년 150만 명", ""),
+        // 150만 명을 넘었다 is true of 181만 명.
+        ("지난해 관광객은 150만 명을 넘었다.", YEARS, ""),
+        ("올해 사고는 263건을 밑돌았다.", YEARS, ""),
+        ("재작년 관광객은 181만 명을 넘었다.", YEARS, "181만 명:other-year 2024년"),
+    ] {
+        assert_eq!(dated(sentence, excerpt), expected, "{sentence}");
+    }
+}
+
+#[test]
+fn a_calculation_of_another_year_is_no_support() {
+    for (sentence, expected) in [
+        (
+            "올해 예산은 52억 원으로 지난해보다 5억 원 늘었다.",
+            "52억 원:other-year 2026년, 5억 원:other-year 2026년",
+        ),
+        ("지난해 예산은 전년보다 9억 원 늘었다.", "9억 원:other-year 2025년"),
+        ("지난해 예산은 전년보다 5억 원 늘었다.", "52억 원(2025년) - 47억 원(2024년) = 5억 원"),
+        ("올해 예산은 지난해보다 9억 원 늘었다.", "61억 원(2026년) - 52억 원(2025년) = 9억 원"),
+        (
+            "지난해 예산은 전년보다 10.6% 늘었다.",
+            "(52억 원(2025년) - 47억 원(2024년)) ÷ 47억 원(2024년) ≒ 10.6%",
+        ),
+        ("지난해 예산은 전년보다 7억 원 늘었다.", "7억 원:missing"),
+    ] {
+        assert_eq!(dated(sentence, YEARS), expected, "{sentence}");
+    }
+    // Two years rose by the same amount, and the last one is no better than the one that is meant.
+    let even = "구분 | 2023년 | 2024년 | 2025년 | 2026년\n예산(억 원) | 30 | 40 | 50 | 60";
+    assert_eq!(
+        dated("지난해 예산은 전년보다 10억 원 늘었다.", even),
+        "50억 원(2025년) - 40억 원(2024년) = 10억 원"
+    );
+    // The difference is one of both years.
+    assert!(!dated("지난해 예산은 올해보다 9억 원 적었다.", YEARS).contains("other-year"));
+    // From 2019 to 2025 are six years, whatever the year of the article.
+    let line = "2019년 개통, 2025년 연장";
+    assert!(!dated("올해 노선은 6년 만에 늘었다.", line).contains("other-year"));
+}
+
+#[test]
+fn an_article_of_this_year_can_use_the_last_figures() {
+    let excerpt =
+        "고용률은 2025년 45.0%, 2026년 상반기 44.6%다. 구직 단념자는 2024년 37만 명, 2025년 41만 명이다.";
+    assert_eq!(dated("올해 청년 대책은 구직 단념자 41만 명을 겨냥한다.", excerpt), "");
+    assert_eq!(dated("올 상반기 고용률은 45.0%였다.", excerpt), "45.0%:other-year 2026년");
+    // 지난해 names the year of the figure itself.
+    assert_eq!(dated("지난해 구직 단념자는 37만 명이다.", excerpt), "37만 명:other-year 2025년");
+    assert_eq!(
+        dated("지난해 관광객은 150만 명이다.", "관광객 2024년 150만 명"),
+        "150만 명:other-year 2025년"
+    );
+}
+
+#[test]
+fn a_year_of_a_report_is_not_the_year_of_its_figures() {
+    for (sentence, excerpt) in [
+        ("지난해 출생아는 23만 명이다.", "통계청이 2026년 2월 26일 발표한 출생아 수는 23만 명이다."),
+        ("지난해 출생아는 23만 명이다.", "2026년 2월 발표 자료: 출생아 23만 명"),
+        ("지난해 인구는 51만 명이다.", "인구(2026년 1월 1일 기준) 51만 명"),
+        ("지난해 인구는 51만 명이다.", "인구(2026년 1월 1일 기준)\n합계 51만 명"),
+        (
+            "올해 도서관 회원은 900명이다.",
+            "2023년 문을 연 도서관의 회원은 900명이고 2026년 예산은 3억 원, 직원은 2026년 12명이다.",
+        ),
+        ("올해 신입생은 512명이다.", "2027학년도 신입생 512명, 2026학년도 신입생 498명"),
+        ("지난해 매출은 82억 원이다.", "FY2024 매출: 2024년 7월~2025년 6월 82억 원"),
+    ] {
+        assert_eq!(dated(sentence, excerpt), "", "{sentence} {excerpt}");
+    }
+    // No report tells of a later year.
+    let old = "통계청이 2025년 2월 26일 발표한 출생아 수는 23만 명이다.";
+    assert_eq!(dated("지난해 출생아는 23만 명이다.", old), "");
+    let old = "통계청이 2024년 2월 26일 발표. 2024년 2월 출생아 2만 명";
+    assert_eq!(dated("지난해 2월 출생아는 2만 명이다.", old), "2만 명:other-year 2025년");
+}
+
+#[test]
+fn a_later_year_counts_only_beside_the_year_that_is_meant() {
+    // The year in which a text appeared, without a word for it.
+    for (sentence, excerpt) in [
+        ("지난해 합계출산율은 0.75명이다.", "2026년 통계청 잠정치: 합계출산율 0.75명"),
+        ("지난해 매출은 82억 원이다.", "2026년 3월 공시: 매출 82억 원"),
+        ("지난해 교통사고 사망자는 2521명이다.", "2026년판 교통사고 통계: 사망자 2521명"),
+        ("지난해 말 인구는 51만 명이다.", "기준일\t인구(만 명)\n2025.1.1.\t50\n2026.1.1.\t51"),
+        ("지난해 합계출산율은 0.75명이다.", "발표 연도\t합계출산율(명)\n2025\t0.72\n2026\t0.75"),
+        ("지난해 수능 응시자는 49만3896명이다.", "2026 수능 응시자 49만3896명, 2025 수능 응시자 46만3486명"),
+        ("지난해 매출은 82억 원이다.", "2026년 결산 매출 82억 원, 2025년 결산 매출 75억 원"),
+    ] {
+        assert_eq!(dated(sentence, excerpt), "", "{sentence} {excerpt}");
+    }
+    let years = "연도\t합계출산율(명)\n2025\t0.72\n2026\t0.75";
+    assert_eq!(dated("지난해 합계출산율은 0.75명이다.", years), "0.75명:other-year 2025년");
+    // A text of an earlier year cannot tell of a later one.
+    assert_eq!(dated("지난해 매출은 82억 원이다.", "2024년 매출 82억 원"), "82억 원:other-year 2025년");
+}
+
+#[test]
+fn a_calculation_over_several_years_is_no_better_than_the_one_of_another_year() {
+    let how = |sentence: &str| dated(sentence, YEARS);
+    // 9억 원 is the change of 2026 too, and 52 - 43 goes back to 2023.
+    let expected = "61억 원(2026년) - 52억 원(2025년) = 9억 원";
+    for sentence in
+        ["예산은 지난해 5억 원, 9억 원 늘었다.", "예산은 지난해 5억 원 증액에 이어 9억 원 늘었다."]
+    {
+        assert!(how(sentence).ends_with(expected), "{sentence} {}", how(sentence));
+    }
+    let check = super::unsupported_numbers(
+        "지난해 예산은 전년보다 9억 원 늘었다.",
+        &[YEARS.to_owned()],
+        Some("2026-05-04"),
+    );
+    let note = &check.unsupported[0];
+    assert_eq!((note.found.as_deref(), note.how.as_deref()), (Some("2026년"), Some(expected)));
+}
+
+#[test]
+fn a_note_names_the_years_of_the_value() {
+    let found = |excerpt: &str| {
+        let sentence = "지난해 관광객은 150만 명이었다.";
+        let check = super::unsupported_numbers(sentence, &[excerpt.to_owned()], Some("2026-05-04"));
+        check.unsupported[0].found.clone().unwrap()
+    };
+    assert_eq!(found("관광객 2024년 150만 명"), "2024년");
+    assert_eq!(found("관광객 2022년 150만 명, 2024년 150만 명"), "2022년·2024년");
+    let many = "연도 | 관광객(만 명)\n2019 | 150\n2020 | 150\n2021 | 150\n2022 | 150";
+    assert_eq!(found(many), "2019년 등 4개 연도");
+}
+
+/// Right sentences that got a note of another year from the first rules.
+#[test]
+fn a_right_sentence_with_two_times_has_no_note_of_another_year() {
+    let table = "구분\t2023년\t2024년\t2025년\t2026년\n예산(억 원)\t43\t47\t52\t61\n관광객(만 명)\t120\t150\t181\t200\n직원(명)\t310\t325\t340\t372\n회원(명)\t610\t720\t815\t900";
+    // These excerpts have the words of the event too.
+    let library = "시립도서관 현황\n도서관은 2025년 9월 별관을 개관했다.\n2025년 조직 개편\n구분\t개관 별관\t2025년\t2026년\n회원(명)\t1\t815\t900";
+    let fires = "산불 피해 복구 현황\n연도\t복구 예산(억 원)\t임시주택 거주(명)\n2025\t38\t214\n2026\t61\t73";
+    let half = "구분\t2024년\t2025년\t2026년\n지원 대상(명)\t60\t120\t240";
+    let vote = "연도\t책 투표 참여(명)\n2024\t720\n2025\t815\n2026\t900";
+    let books = "올해의 책 투표 참여(명)\n2024년\t720\n2025년\t815\n2026년\t900";
+    for (sentence, excerpt) in [
+        // A closed bracket tells of the amount before it.
+        ("올해 예산은 61억 원(지난해 52억 원), 관광객은 200만 명이다.", table),
+        ("올해 관광객은 200만 명(지난해 181만 명)이고 예산은 61억 원이다.", table),
+        ("예산은 61억 원(지난해 52억 원)이고 직원은 372명이다.", table),
+        ("올해 예산(지난해 52억 원)은 61억 원이다.", table),
+        // What was decided or foreseen is for a later year.
+        ("시의회는 지난해 12월 61억 원 규모의 예산안을 의결했다.", table),
+        ("시의회는 지난해 12월 61억 원 규모의 올해 예산안을 의결했다.", table),
+        ("시의회는 지난해 12월 61억 원 규모의 2026년도 예산안을 의결했다.", table),
+        ("시의회는 지난해 12월 61억 원의 예산을 통과시켰다.", table),
+        ("시는 지난해 11월 61억 원으로 올해 예산안을 짰다.", table),
+        ("지난해 12월 예산이 61억 원으로 확정됐다.", table),
+        ("지난해 12월 예산안 61억 원이 시의회를 통과했다.", table),
+        ("노사는 지난해 7월 예산 61억 원에 합의했다.", table),
+        ("시는 지난해 말 관광객 200만 명을 예상했다.", table),
+        // The word ends with an event.
+        ("도서관은 지난해 9월 개관했고, 회원은 900명이다.", library),
+        ("도서관은 지난해 9월 개관했으며 회원은 900명이다.", library),
+        ("지난해 문 연 도서관 회원은 900명이다.", library),
+        ("지난해 새로 지은 도서관의 회원은 900명이다.", library),
+        ("지난해 세운 예산은 61억 원이다.", table),
+        ("지난해 짠 예산은 61억 원이다.", table),
+        ("지난해 개관 도서관 회원은 900명이다.", library),
+        ("지난해 개관으로 도서관 회원은 900명이 됐다.", library),
+        ("지난해 조직 개편으로 직원은 372명으로 늘었다.", table),
+        ("지난해 신규 채용으로 직원 수는 372명이다.", table),
+        ("지난해 산불 이재민 73명은 아직 임시주택에 산다.", fires),
+        ("지난해 산불 피해 복구 예산은 61억 원이다.", fires),
+        ("지난해 임시주택 거주 73명은 아직 집이 없다.", fires),
+        // A nearer word tells another time.
+        ("회원은 지난해 815명, 올 시즌 900명이다.", table),
+        ("회원은 지난해 815명, 새해 들어 900명이다.", table),
+        ("회원은 지난해 815명, 연초 900명이다.", table),
+        ("회원은 지난해 815명, 지난주 900명이다.", table),
+        ("회원은 지난해 815명, 이날 900명이다.", table),
+        ("회원은 지난해 815명, 그 전해 720명이다.", table),
+        ("회원은 지난해 815명, 전전년 720명이다.", table),
+        // The base of a multiple.
+        ("지원 대상은 지난해 120명의 두 배인 240명이다.", half),
+        ("지원 대상은 지난해 120명의 2배인 240명이다.", half),
+        // A name.
+        ("지난해 올해의 책 투표에는 815명이 참여했다.", vote),
+        ("지난해 올해의 책 투표에는 815명이 참여했다.", books),
+        // Limits hold for more than one value.
+        ("지난해 관광객은 200만 명에 미치지 못했다.", table),
+        ("지난해 관광객은 200만 명을 채우지 못했다.", table),
+        ("지난해 관광객은 200만 명에 조금 못 미쳤다.", table),
+        ("지난해에도 관광객 200만 명은 달성하지 못했다.", table),
+        ("지난해 관광객은 150만 명 선을 넘었다.", table),
+        ("지난해 관광객은 150만 명 벽을 깼다.", table),
+        ("올해 관광객은 181만 명을 뛰어넘을 전망이다.", table),
+    ] {
+        let answer = dated(sentence, excerpt);
+        assert!(!answer.contains("other-year"), "{sentence} {answer}");
+    }
+    let quarter = "구분\t2025년 1분기\t2026년 1분기\n매출(억 원)\t102\t134";
+    for sentence in
+        ["회사는 지난해 상장했고, 1분기 매출은 134억 원이다.", "매출은 지난해 110억 원, 1분기 134억 원이다."]
+    {
+        assert!(!dated(sentence, quarter).contains("other-year"), "{sentence}");
+    }
+    // The right calculation stays.
+    assert_eq!(
+        dated("예산은 지난해 52억 원의 1.17배인 61억 원이다.", table),
+        "61억 원(2026년) ÷ 52억 원(2025년) ≒ 1.17배"
+    );
+    assert_eq!(
+        dated("지난해 관광객은 200만 명에 19만 명 모자랐다.", table),
+        "200만 명(2026년) - 181만 명(2025년) = 19만 명"
+    );
+}
+
+/// The same forms with a value of another year.
+#[test]
+fn a_wrong_sentence_beside_these_forms_keeps_its_note() {
+    for (sentence, expected) in [
+        ("올해 예산은 52억 원(지난해 47억 원)이다.", "52억 원:other-year 2026년, 47억 원:other-year 2025년"),
+        ("올해 예산(지난해 52억 원)은 47억 원이다.", "47억 원:other-year 2026년"),
+        ("지난해 예산은 47억 원에 달했다.", "47억 원:other-year 2025년"),
+        (
+            "지난해 관광객은 150만 명이었고 예산은 47억 원이었다.",
+            "150만 명:other-year 2025년, 47억 원:other-year 2025년",
+        ),
+        ("지난해 관광객은 200만 명을 넘었다.", "200만 명:other-year 2025년"),
+        ("지난해 관광객은 150만 명에 미치지 못했다.", "150만 명:other-year 2025년"),
+        ("예산은 지난해 47억 원, 올해 61억 원이다.", "47억 원:other-year 2025년"),
+        ("지난해 시를 찾은 관광객은 모두 150만 명이다.", "150만 명:other-year 2025년"),
+        ("지난해 발생한 사고는 280건이다.", "280건:other-year 2025년"),
+    ] {
+        assert_eq!(dated(sentence, YEARS), expected, "{sentence}");
+    }
+    // 기온, 국제선 and 노후 only look like predicates.
+    let excerpt = "연도\t평균 기온(도)\t국제선 이용객(만 명)\t노후 수도관(㎞)\n2024\t14.5\t7,060\t42\n2025\t13.7\t7,410\t57";
+    for sentence in [
+        "지난해 평균 기온 14.5도다.",
+        "지난해 국제선 이용객은 7060만 명이다.",
+        "지난해 노후 수도관 42㎞를 바꿨다.",
+    ] {
+        assert!(dated(sentence, excerpt).contains("other-year 2025년"), "{sentence}");
+    }
+}
+
+#[test]
+fn a_text_that_starts_with_no_date_changes_nothing() {
+    let sentence = "올해 예산은 52억 원으로 지난해보다 5억 원 늘었다.";
+    let plain = unsupported_numbers(sentence, &[YEARS.to_owned()]);
+    assert_eq!((plain.unsupported.len(), plain.calculated.len()), (0, 1));
+    for date in ["", "2026", "2026-05", "5월 4일", "2026-02-30", "어제"] {
+        assert_eq!(super::unsupported_numbers(sentence, &[YEARS.to_owned()], Some(date)), plain, "{date}");
+    }
+}
+
+#[test]
+fn a_long_sentence_with_a_date_is_quick() {
+    let start = std::time::Instant::now();
+    let table =
+        "구분 | 2024년 | 2025년 | 2026년\n".to_owned() + &"관광객(만 명) | 150 | 181 | 200\n".repeat(3_000);
+    for words in [
+        "지난해 150만 명, ",
+        "올해 지난해보다 150만 명 ",
+        "지난해 가 나 다 라 ",
+        "지난해",
+        "관광객 150만 명(지난해 ",
+    ] {
+        let sentence: String = words.repeat(60).chars().take(600).collect();
+        super::unsupported_numbers(
+            &(sentence + " 150만 명"),
+            std::slice::from_ref(&table),
+            Some("2026-05-04"),
+        );
+    }
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }

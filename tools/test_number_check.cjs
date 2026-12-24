@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {numberCheck, unsupportedNumbers} = require('../docs/reader/factcheck-engine.js');
+const {articleYear, numberCheck, unsupportedNumbers} = require('../docs/reader/factcheck-engine.js');
 
 // All sentences and excerpts here are invented.
 const notes = (sentence, ...excerpts) =>
@@ -125,4 +125,30 @@ test('300자 문장과 200 KB 글도 1초 안에 비교한다', () => {
     return (user + system) / 1000;
   });
   assert.ok(Math.min(...times) < 1000, `${times} ms`);
+});
+
+const visitors = '구분 | 2024년 | 2025년 | 2026년\n관광객(만 명) | 150 | 181 | 200\n예산(억 원) | 47 | 52 | 61';
+test('기사 날짜를 주면 문장의 지난해와 올해가 몇 년인지 따진다', () => {
+  const dated = (sentence, date) => numberCheck(sentence, [visitors], date).unsupported.map(({text, reason, year}) => [text, reason, year]);
+  assert.deepEqual(numberCheck('지난해 관광객은 150만 명이었다.', [visitors], '2026-05-04'),
+    {unsupported: [{start: 9, end: 15, text: '150만 명', reason: 'other-year', year: '2025년', found: '2024년'}], calculated: []});
+  assert.deepEqual(dated('지난해 관광객은 150만 명이었다.', '2025-05-04'), []);
+  assert.deepEqual(dated('지난해 관광객은 181만 명이었다.', '2026-05-04'), []);
+  // A calculation for another year is no support.
+  const budget = '올해 예산은 52억 원으로 지난해보다 5억 원 늘었다.';
+  assert.deepEqual(numberCheck(budget, [visitors]).calculated.map(({text}) => text), ['5억 원']);
+  assert.deepEqual(dated(budget, '2026-05-04'), [['52억 원', 'other-year', '2026년'], ['5억 원', 'other-year', '2026년']]);
+  assert.deepEqual(numberCheck(budget, [visitors], '2026-05-04').calculated, []);
+  assert.deepEqual(numberCheck('지난해 예산은 전년보다 9억 원 늘었다.', [visitors], '2026-05-04').unsupported,
+    [{start: 13, end: 17, text: '9억 원', reason: 'other-year', year: '2025년', found: '2026년', how: '61억 원(2026년) - 52억 원(2025년) = 9억 원'}]);
+});
+
+test('기사 날짜가 없거나 연월일이 아니면 날짜를 주지 않은 때와 답이 같다', () => {
+  const sentence = '올해 예산은 52억 원으로 지난해보다 5억 원 늘었다.', plain = numberCheck(sentence, [visitors]);
+  assert.equal(plain.calculated.length, 1);
+  for (const date of [undefined, null, '', '2026', '2026-05', '5월 4일', '20260504', '26-05-04', '2026-02-30', '2026-13-01', '어제']) {
+    assert.equal(articleYear(date), null, String(date));
+    assert.deepEqual(numberCheck(sentence, [visitors], date), plain, String(date));
+  }
+  for (const date of ['2026-05-04', '2026.5.4.', '2026/5/4', '2026년 5월 4일', '2026-05-04 지면 12면']) assert.equal(articleYear(date), 2026, date);
 });

@@ -5,7 +5,7 @@ use journal_review::decision::{DecisionInput, needs_record_check, retold_speech_
 use journal_review::digest_value;
 use journal_review::error::Error;
 use journal_review::filing::{FilingSource, filing_source_caution};
-use journal_review::numbers::{NumberCheck, unsupported_numbers};
+use journal_review::numbers::{NumberCheck, article_year, unsupported_numbers};
 use journal_review::reading::read;
 use journal_review::receipt::{SOURCES_CHANGED, SavedReceipt, decide};
 use journal_review::report::{Row, marked_sources, prepare};
@@ -63,6 +63,7 @@ pub fn call(name: &str, args: Args) -> Answer {
         }
         "unsupportedNumbers" => value(number_check(&args)?.unsupported),
         "numberCheck" => value(number_check(&args)?),
+        "articleYear" => value(args.value(0).as_str().and_then(article_year)),
         "digestValue" => Ok(digest_value(args.value(0)).into()),
         "sha256Text" => Ok(sha256_text(&args.typed::<String>(0)?).into()),
         _ => Err(Failure::Unported),
@@ -70,7 +71,8 @@ pub fn call(name: &str, args: Args) -> Answer {
 }
 
 fn number_check(args: &Args) -> Result<NumberCheck, Failure> {
-    Ok(unsupported_numbers(&args.typed::<String>(0)?, &args.typed::<Vec<String>>(1)?))
+    let date = args.value(2).as_str();
+    Ok(unsupported_numbers(&args.typed::<String>(0)?, &args.typed::<Vec<String>>(1)?, date))
 }
 
 pub fn is_mock_source(source: &Value) -> bool {
