@@ -339,7 +339,8 @@ test('기록한 판단을 고치던 중에 자료나 기사를 고쳐도 기록�
   q.show('all'); q.row(1);
   assert.match(q.text('prior-note'), kept);
   q.judge({status:'fact', reason:'명부를 다시 보았다.'});
-  assert.ok(!JSON.stringify(await q.work()).includes('아직 쓰는') && !JSON.stringify(await q.work()).includes('"recorded"'));
+  const rest = await q.work();
+  assert.ok(!JSON.stringify(rest).includes('아직 쓰는') && !rest.rowDrafts.some(({rowId}) => rowId === 'unit-0'));
 
   // An edit of the article alone takes the record back as well.
   const r = await reviewed(t);

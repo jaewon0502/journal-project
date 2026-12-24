@@ -49,6 +49,8 @@
   let blindReview = null;
   // How many records of the opened file fit no sentence of the present article.
   let unplaced = null;
+  // The article before the last change, with its judgments, for one step back.
+  let earlier = null;
   let currentId = null, editingId = null, sourceForRow = null, dirty = false;
   let latestImport = 0;
   let drafts = new Map();
@@ -69,6 +71,17 @@
     byId('article-date-part').hidden = true;
   }
   let hasCommittedArticle = false;
+  // Text from a Mac file can hold a Hangul syllable as loose letters. It looks the same, but no
+  // word rule knows it. Other characters stay: composing them would also exchange some Hanja.
+  const joined = text => measured ? text
+    : text.replace(/[\uac00-\ud7a3]?[\u1100-\u11ff]+/gu, letters => letters.normalize('NFC'));
+  const joinedSource = source => ({...source, ...Object.fromEntries(['title', 'version', 'locator', 'excerpt']
+    .filter(key => source[key]).map(key => [key, joined(source[key])]))});
+  // A quote pasted as loose letters is looked for in the text as the page holds it.
+  const quoteIn = (text, value) => text?.includes(value) ? value : joined(value);
+  // What of the present work is still in loose letters.
+  const looseParts = () => [joined(article) !== article && '기사',
+    sources.some(source => JSON.stringify(joinedSource(source)) !== JSON.stringify(source)) && '원자료'].filter(Boolean).join('와 ');
   let fieldCopyResult = null;
   let studyNonce = null;
   const studyKitMeta = document.querySelector('meta[name="journal-editor-kit"]');
@@ -104,6 +117,7 @@
     // A textarea exposes LF for CRLF and CR. Preserve the exact loaded edition while its display is unchanged.
     if (value === loadedArticleDraft.replace(/\r\n?/g, '\n')) return loadedArticleDraft;
     if (value === article.replace(/\r\n?/g, '\n')) return article;
+    if (value === earlier?.article.replace(/\r\n?/g, '\n')) return earlier.article;
     return value;
   }
   function articleIsCommitted() {
@@ -297,7 +311,7 @@
   // The document whose title, address and version are in the form, with those values.
   // Once the excerpt comes from other text, the editor confirms them before saving.
   let detailsFrom = null;
-  const squeezed = text => text.replace(/\s+/gu, '');
+  const squeezed = text => joined(text).replace(/\s+/gu, '');
   const documentDetails = () => ['title', 'url', 'version'].map(key => byId('source-' + key).value.trim());
   function openedDocument() {
     const file = window.JournalDocumentFile;
@@ -323,10 +337,22 @@
   // Another excerpt of the document these details were entered for needs no second review.
   const detailsReviewed = () => !!detailsFrom && !detailsFrom.typed && detailsFit(openedDocument()) &&
     documentDetails().every((value, i) => value === detailsFrom.details[i]);
+  const untouched = key => !typedDocumentFields.has(key) && !!sourceBaseline[key] && byId('source-' + key).value === sourceBaseline[key];
+  // The address of the original goes with the address of its copy, so another copy needs another look at it.
+  const strayOrigin = () => !measured && !editingId && !!prefillId && untouched('originUrl') && byId('source-url').value !== sourceBaseline.url;
+  // The form starts with the details of the last source. An excerpt that is not known to come from
+  // the same document needs the editor's word for them.
+  function askAboutCarriedDetails() {
+    const excerpt = byId('source-excerpt').value;
+    if (measured || editingId || !prefillId || !excerpt.trim() || !byId('source-location-review').hidden) return;
+    const opened = openedDocument();
+    const left = ['title', 'url', 'version'].some(untouched) && (!hasExcerpt(opened.text, excerpt) || !detailsFit(opened));
+    if (left || strayOrigin()) setLocationReview(true, false, left || 'origin');
+  }
   // Details typed beside an excerpt belong to its document, unless some are left from another one.
   function claimTypedDetails() {
     const opened = openedDocument(), text = byId('source-excerpt').value;
-    if (!text.trim() || !documentDetails().some(Boolean) || detailsReviewed() ||
+    if (!text.trim() || !documentDetails().some(Boolean) || detailsReviewed() || strayOrigin() ||
         (!byId('source-location-review').hidden && keepsDetails())) return;
     detailsFrom = {...(hasExcerpt(opened.text, text) ? opened : {text}), details:documentDetails(), typed:true};
   }
@@ -461,13 +487,15 @@
     return '';
   }
   // Set while the review is shown only because details of another document are left in the form.
+  // It is 'origin' if that is only the address of the original.
   let staleDetailsOnly = false;
   function setLocationReview(visible, checked = false, staleOnly = false) {
     staleDetailsOnly = visible && staleOnly;
     byId('source-location-review').hidden = !visible;
     byId('source-location-checked').checked = visible && checked;
+    const origin = byId('source-originUrl').value.trim();
     byId('source-location-summary').textContent = visible
-      ? [draftPageLabel(), byId('source-locator').value.trim() || '확인 위치를 입력하세요.'].filter(Boolean).join(' · ') : '';
+      ? [...(staleOnly && !measured ? [...documentDetails(), origin && '최초 원문 ' + origin] : []), draftPageLabel(), byId('source-locator').value.trim() || '확인 위치를 입력하세요.'].filter(Boolean).join(' · ') : '';
   }
   function sourceDraftIsDirty() {
     const original = sources.find(source => source.id === editingId) || sourceBaseline;
@@ -531,17 +559,19 @@
   }
   // Fields of a part that is not on the page are left out.
   function decisionDraft() {
+    const row = currentRow(), quote = (id, text = row?.text) => quoteIn(text, byId(id).value);
     return {
       status: byId('verdict').value, reason: byId('reason').value,
       sourceIds: pickedSources('row-sources'),
-      factSpan: byId('fact-span').value, opinionSpan: byId('opinion-span').value,
+      factSpan: quote('fact-span'), opinionSpan: quote('opinion-span'),
       contentStatus: byId('content-status').value,
       contentSourceIds: byId('content-sources-part').hidden ? [] : pickedSources('content-sources'),
       contentReason: byId('content-reason').value,
       contentChecked: byId('content-checked').checked,
       ...(!byId('reported-part').hidden && {reportedFactChecked: byId('reported-checked').checked}),
       ...(!byId('record-check').hidden && {contentRecordChecked: byId('record-checked').checked}),
-      correction: byId('verdict').value === 'contradicted' ? byId('correction').value.trim() : '',
+      // The correction of a recorded verdict keeps its letters, or a tick alone would change the record.
+      correction: byId('verdict').value === 'contradicted' ? quote('correction', [row?.text, row?.receipt?.correction].join('\n')).trim() : '',
       correctionChecked: byId('verdict').value === 'contradicted' && byId('correction-checked').checked,
       acknowledged: byId('acknowledged').checked
     };
@@ -667,9 +697,9 @@
     filterSources();
   }
   function filterSources() {
-    const query = byId('source-search').value.trim().toLocaleLowerCase();
+    const plain = text => joined(text).toLocaleLowerCase(), query = plain(byId('source-search').value.trim());
     for (const el of byId('row-sources').children) {
-      if (el.classList.contains('source')) el.hidden = !el.textContent.toLocaleLowerCase().includes(query);
+      if (el.classList.contains('source')) el.hidden = !plain(el.textContent).includes(query);
     }
   }
   function isOffered(status) {
@@ -688,7 +718,11 @@
       ? '추가하거나 고친 자료로 발언 자료와 내용 자료가 같은 문서임이 드러나 이전 판단을 초안으로 옮겼습니다. 독립된 원자료로 내용을 확인한 뒤 다시 기록하세요.'
       : draft.sourceEdit
       ? '인용한 원자료를 수정해 이전 판단을 초안으로 옮겼습니다. 수정한 자료를 다시 대조한 뒤 기록하세요.'
-      : '원문 수정 전의 판단을 초안으로 옮겼습니다. 이 구간과 주변 문맥은 같으며, 현재 기사를 대조한 뒤 다시 기록해야 합니다.';
+      : draft.formerText
+      ? '고친 문장이라 이전에 적은 이유와 자료만 초안으로 옮겼습니다. 고치기 전 문장은 ‘' + draft.formerText + '’입니다. 지금 문장을 대조해 판단을 새로 고르세요.'
+      : measured
+      ? '원문 수정 전의 판단을 초안으로 옮겼습니다. 이 구간과 주변 문맥은 같으며, 현재 기사를 대조한 뒤 다시 기록해야 합니다.'
+      : '원문 수정 전의 판단을 초안으로 옮겼습니다. 이 문장은 그대로지만 앞뒤 문장은 달라졌을 수 있으니, 현재 기사를 대조한 뒤 다시 기록하세요.';
     if (draft?.speechRecovery === 'attribution') note = '원발언 자료와 귀속 판단 이유만 초안으로 불러왔습니다. 발언 속 사실은 명부·결산표·현장 기록 등 다른 원자료로 확인하세요.';
     if (draft?.speechRecovery === 'edited') note = '같은 발언을 다시 인용한 이전 내용 판정은 제외했습니다. 작성 중인 판단을 대조한 뒤 다시 기록하세요.';
     if (draft?.speechCatalogChanged) note += ' 자료 목록도 달라졌습니다. 추가·변경된 자료를 확인하세요.';
@@ -996,10 +1030,9 @@
     byId('missing-views').firstElementChild.focus();
   });
   // '2, 5~7번' for the sentences 2, 5, 6 and 7.
-  function rowNumbers(rows) {
+  function rowNumbers(rows, all = result.rows) {
     const runs = [];
-    for (const row of rows) {
-      const number = result.rows.indexOf(row) + 1;
+    for (const number of rows.map(row => all.indexOf(row) + 1).sort((a, b) => a - b)) {
       if (runs.at(-1)?.at(-1) === number - 1) runs.at(-1).push(number);
       else runs.push([number]);
     }
@@ -1024,7 +1057,7 @@
       ...(asksViews() ? [['기사 날짜 · ' + (byId('article-date').value.trim() || '적지 않음')]] : [])]};
   }
   // Each sentence stands in one count, so the counts add up to the number of sentences.
-  function countPart(corrected, open) {
+  function countPart(corrected, conflicts, open) {
     const {rows} = result;
     const told = status => rows.filter(row => row.status === 'attribution' && row.receipt.contentStatus === status);
     const counts = [
@@ -1039,6 +1072,7 @@
       {name:'일부만 확인', label:labels.mixed, count:result.mixedCount, rows:rows.filter(row => row.status === 'mixed'),
         meaning:'사실을 적은 부분만 확인했습니다. 나머지는 의견이나 평가입니다.'},
       {name:'정정', count:corrected.length},
+      {name:'원자료와 충돌', count:conflicts.length, seldom:true},
       {name:'의견', count:result.opinionCount},
       {name:'확인할 주장 없음', count:result.noClaimCount || 0},
       {name:'남은 문장', count:open.length}
@@ -1055,16 +1089,31 @@
   function summaryPlace(row, ranges) {
     return '원문 글자 위치 · ' + ranges[result.rows.indexOf(row)];
   }
+  function conflictItem(row, ranges, line) {
+    return [summaryHead(row), ranges ? summaryPlace(row, ranges) : '원문 · ' + row.text, line,
+      ...row.receipt.sourceIds.map(id => '근거 · ' + sourceSummary(sources.find(source => source.id === id)))];
+  }
   function correctionPart(corrected, ranges) {
     return {title:'정정 ' + corrected.length + '개', items:[
       ['바꿀 문구까지 원자료와 대조한 문장입니다. 기사에 반영했다는 뜻은 아니어서 아래 ‘추가 확인’ 개수에도 들어 있습니다.'],
-      ...corrected.map(row => [summaryHead(row), ranges ? summaryPlace(row, ranges) : '원문 · ' + row.text, '수정 문구 · ' + row.receipt.correction,
-        ...row.receipt.sourceIds.map(id => '근거 · ' + sourceSummary(sources.find(source => source.id === id)))])]};
+      ...corrected.map(row => conflictItem(row, ranges, '수정 문구 · ' + row.receipt.correction))]};
+  }
+  // The verdict is finished, as in the rate of finished verdicts. The article is what remains to be changed.
+  function conflictPart(conflicts, ranges) {
+    return {title:'원자료와 충돌 ' + conflicts.length + '개', items:[
+      ['원자료와 어긋난다고 판단했고, 바꿀 문구는 적지 않은 문장입니다. 판단은 끝났지만 기사를 고쳐야 하므로 아래 ‘추가 확인’ 개수에도 들어 있습니다.'],
+      ...conflicts.map(row => conflictItem(row, ranges, '판단 이유 · ' + row.receipt.reason))]};
+  }
+  function ratingPart() {
+    const {bias, saved} = rubric.evaluate(result, sources, articleAssessment);
+    const severe = bias.items.filter(({rating}) => rating?.level >= 2);
+    return severe.length && {title:'기사 평가에서 2단계 이상 ' + severe.length + '개', items:severe.map(({id, title, rating}) =>
+      [title + ' · ' + rating.level + '단계 · ' + rubric.severityLabels[rating.level] + (saved.sourcesChanged?.includes(id) ? ' · ' + rubricUI.changedLabel : '') +
+        ' · 기사 구절 ' + rowNumbers(result.rows.filter(row => row.id === rating.rowId)) + ' · 판단 이유 · ' + rating.reason])};
   }
   function openPart(open, ranges) {
-    const missing = {attribution:contentLabels.unverified, contradicted:'정정 문구 없음'};
     const judged = open.filter(row => row.status !== 'pending').map(row => {
-      const lines = [summaryHead(row, labels[row.status], ...(missing[row.status] ? [missing[row.status]] : [])), ranges ? summaryPlace(row, ranges) : row.text];
+      const lines = [summaryHead(row, labels[row.status], ...(row.status === 'attribution' ? [contentLabels.unverified] : [])), ranges ? summaryPlace(row, ranges) : row.text];
       if (row.status === 'partial') lines.push('남은 구절 · ' + row.receipt.remainingSpans.map(span => reportExcerpt(row.text, span.trim(), !ranges)).join(' / '));
       return lines;
     });
@@ -1077,14 +1126,17 @@
   function resultSummary(ranges = null) {
     if (measured) return [];
     const corrected = result.rows.filter(row => row.receipt?.correction);
-    const open = result.rows.filter(row => isOpen(row) && !corrected.includes(row));
+    const conflicts = result.rows.filter(row => row.status === 'contradicted' && !corrected.includes(row));
+    const open = result.rows.filter(row => isOpen(row) && row.status !== 'contradicted');
     const [viewsTitle, ...answers] = viewLines();
     const [marked] = markCount();
     const missing = result.rows.filter(row => recordedNotes(row).includes(numberAdvice));
     return [
       articlePart(ranges),
-      countPart(corrected, open),
+      countPart(corrected, conflicts, open),
       corrected.length && correctionPart(corrected, ranges),
+      conflicts.length && conflictPart(conflicts, ranges),
+      ratingPart(),
       open.length && openPart(open, ranges),
       viewsTitle && {name:'views', title:viewsTitle, items:answers.map(line => [line])},
       marked && {title:marked + ' · ' + rowNumbers(result.rows.filter(isMarked)),
@@ -1201,6 +1253,7 @@
     byId('workspace').hidden = false;
     byId('demo-notice').hidden = !demo;
     byId('new-work').hidden = false;
+    byId('undo-article').hidden = !earlier;
     const occurrences = result.rows.reduce((n, row) => n + row.positions.length, 0);
     byId('counts').textContent = ['원문 ' + occurrences + '곳', '검토 항목 ' + result.rows.length + '개',
       '추가 확인 ' + result.pendingCount + '개', ...markCount()].join(' · ');
@@ -1214,13 +1267,17 @@
   function dimensionTitle(id) {
     return '‘' + rubric.dimensions.find(dimension => dimension.id === id).title + '’';
   }
+  function droppedText(dropped) {
+    return dropped.length ? ' 기사 평가에서 이 자료를 인용한 내용을 뺐습니다. 다시 평가할 항목 · ' + dropped.map(dimensionTitle).join(', ') : '';
+  }
   function renderArticleAssessment() {
     if (studyFrame) return;
     rubricUI.render(byId('article-rubric'), result, sources, articleAssessment, value => {
       articleAssessment = value; dirty = true;
+      showSummary();
     }, articleAssessmentDraft, value => {
       articleAssessmentDraft = value; dirty = true;
-    }, reviewAction, openConflictEvidence);
+    }, reviewAction, openConflictEvidence, quoteIn);
   }
   function openSourceTools(find) {
     byId('sources-panel').open = true;
@@ -1274,6 +1331,7 @@
     blindReview = tag;
     drafts = new Map();
     unplaced = null;
+    earlier = null;
     currentId = null;
     setViews(readViews());
     byId('article-date').value = '';
@@ -1299,31 +1357,70 @@
     return !hasWork() || confirm('현재 화면의 작업을 교체할까요? 계속할 작업은 먼저 파일로 저장하세요.');
   }
 
-  function carryDrafts(nextRows) {
-    // Only a uniquely identifiable excerpt in the same local context is recoverable.
-    const groupByContext = rows => {
-      const groups = new Map();
-      for (const row of rows) {
-        const key = JSON.stringify([row.text, row.context, row.positions.length]);
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(row);
-      }
-      return groups;
-    };
-    const oldGroups = groupByContext(result.rows), newGroups = groupByContext(nextRows);
-    const recovered = new Map();
-    let unmapped = 0;
-    for (const [key, oldRows] of oldGroups) {
-      for (const old of oldRows) {
-        const d = inputOf(old.id, old.receipt || old.draftRecord || old.priorDecision);
-        if (!d) continue;
-        const target = newGroups.get(key) || [];
-        if (oldRows.length !== 1 || target.length !== 1) { unmapped++; continue; }
-        recovered.set(target[0].id, draftFrom(d));
-      }
-    }
-    return {recovered, unmapped};
+  // The pairs of letters beside each other, and the share of them that two sentences have in common.
+  function letterPairs(text) {
+    const letters = [...squeezed(text)];
+    return new Set(letters.slice(1).map((letter, i) => letters[i] + letter));
   }
+  const commonShare = (a, b) => 2 * [...a].filter(pair => b.has(pair)).length / (a.size + b.size || 1);
+  // Where each sentence of the present article stands in the next one.
+  function matchRows(nextRows) {
+    const places = new Map(), taken = new Set();
+    const put = (old, now) => { places.set(old, now); taken.add(now); };
+    const left = () => [result.rows.filter(row => !places.has(row)), nextRows.filter(row => !taken.has(row))];
+    const join = key => {
+      const [before, after] = left().map(rows => {
+        const groups = new Map();
+        for (const row of rows) groups.set(key(row), [...(groups.get(key(row)) || []), row]);
+        return groups;
+      });
+      for (const [name, rows] of before) {
+        const target = after.get(name) || [];
+        // As many as before stand in the order that they had.
+        if (rows.length === target.length && (!measured || rows.length === 1)) rows.forEach((row, i) => put(row, target[i]));
+      }
+    };
+    // Only the neighbours tell apart sentences with the same text.
+    join(row => JSON.stringify([joined(row.text), joined(row.context), row.positions.length]));
+    if (measured) return {places, edited:new Set()};
+    join(row => joined(row.text));
+    // What is left was edited, removed or added. An edited sentence keeps most of its letters.
+    // Two sentences may exchange their figures, so the words tell first which one it was.
+    // The same text here means places that nothing tells apart, so nothing is guessed.
+    const [before, after] = left().map(rows => rows.map(row => ({row, text:joined(row.text), pairs:letterPairs(row.text),
+      words:letterPairs(row.text.replace(/\d[\d,.]*/gu, ''))})));
+    const candidates = before.flatMap(old => after.filter(now => now.text !== old.text)
+      .map(now => ({old:old.row, now:now.row, share:commonShare(old.pairs, now.pairs), words:commonShare(old.words, now.words)})))
+      .filter(({share}) => share >= 0.5).sort((a, b) => b.words - a.words || b.share - a.share);
+    const edited = new Set();
+    for (const {old, now} of candidates) if (!places.has(old) && !taken.has(now)) { put(old, now); edited.add(old); }
+    return {places, edited};
+  }
+  // The input for the next article as unconfirmed drafts, with the sentences that were edited and those without a place.
+  function carryDrafts(nextRows) {
+    const {places, edited} = matchRows(nextRows);
+    const recovered = new Map(), changed = [], lost = [];
+    for (const old of result.rows) {
+      const record = recordOf(old), d = inputOf(old.id, record), now = places.get(old);
+      if (!d) continue;
+      if (!now) { lost.push(old); continue; }
+      if (!edited.has(old)) { recovered.set(now.id, draftFrom(d)); continue; }
+      // The verdict was about other words, so only the reasons and the sources go along.
+      changed.push({old, now, status:d.status});
+      const {reason, sourceIds, contentSourceIds, contentReason} = d, formerText = d.formerText || old.text;
+      recovered.set(now.id, draftFrom({reason, sourceIds, contentSourceIds, contentReason, recorded:d.recorded || record,
+        // After an edit and its reversal these are the words of the recorded verdict again.
+        ...(joined(formerText) !== joined(now.text) && {formerText})}));
+    }
+    return {recovered, changed, lost};
+  }
+  // Whether an input holds anything that the other one does not.
+  function holdsMore(d, than = {}) {
+    const [own, other] = [d, than].map(input => draftFrom(input)), plain = value => joined([value].flat().sort().join('\n'));
+    return ['status', 'reason', 'sourceIds', 'factSpan', 'opinionSpan', 'correction', 'contentStatus', 'contentSourceIds', 'contentReason']
+      .some(key => !['', 'unverified', plain(other[key])].includes(plain(own[key])));
+  }
+  const recordOf = row => row.receipt || row.draftRecord || row.priorDecision;
   // What the editor has put in for a sentence. An open edit stands in front of its record, so
   // the recorded verdict and its reason go along when the record is taken back.
   function inputOf(id, record) {
@@ -1338,8 +1435,27 @@
       factSpan: d.factSpan || '', opinionSpan: d.opinionSpan || '', correction: d.correction || '',
       contentStatus: d.contentStatus || 'unverified', contentSourceIds: [...(d.contentSourceIds || [])],
       contentReason: d.contentReason || '', acknowledged: false, correctionChecked: false, contentChecked: false,
-      ...(d.recorded && {recorded: {status: d.recorded.status, reason: d.recorded.reason}}), afterEdit
+      ...(d.recorded && {recorded: {status: d.recorded.status, reason: d.recorded.reason}}),
+      ...(d.formerText && {formerText: d.formerText}), afterEdit
     };
+  }
+  // Changing a cited source invalidates the receipts that cite it. Keep the reviewer's
+  // input as an unconfirmed draft instead of blanking the sentence.
+  function releaseRecords(text, before, next) {
+    const kept = new Set(engine.prepare(text, next, receipts).rows.filter(r => r.receipt || r.priorDecision).map(r => r.id));
+    const moved = engine.report(text, before, receipts).rows.filter(r => (r.receipt || r.priorDecision) && !kept.has(r.id));
+    const same = id => JSON.stringify(before.find(s => s.id === id)) === JSON.stringify(next.find(s => s.id === id));
+    const cited = moved.filter(row => {
+      const {sourceIds, contentSourceIds = []} = row.receipt || row.priorDecision;
+      return ![...sourceIds, ...contentSourceIds].every(same);
+    });
+    for (const row of moved) {
+      // Without a changed citation, the new list showed that two cited sources are one document.
+      drafts.set(row.id, {...draftFrom(inputOf(row.id, row.receipt || row.priorDecision)),
+        ...(cited.includes(row) ? {sourceEdit:true} : {sourceLink:true})});
+    }
+    receipts = receipts.filter(r => !moved.some(row => row.id === r.rowId));
+    return {moved, cited};
   }
   // A tick says what the editor has just checked, so no file and no new source brings one along.
   function withoutTicks({reportedFactChecked, contentRecordChecked, ...draft}) {
@@ -1351,55 +1467,135 @@
       : {};
   }
 
+  // The step back brings the input of that time. What was put in for the article that is left goes
+  // along where the restored one has none. The rest is told, because one more change forgets it.
+  function stepBack(state, rows) {
+    const {recovered, changed, lost} = carryDrafts(rows);
+    const gone = lost.filter(row => holdsMore(inputOf(row.id, recordOf(row)))).length;
+    const moved = restoreArticle(state), added = [], hidden = [];
+    for (const row of rows.filter(row => recovered.has(row.id))) {
+      const draft = recovered.get(row.id), edit = changed.find(({now}) => now === row);
+      const own = inputOf(row.id, receipts.find(receipt => receipt.rowId === row.id)) || {};
+      // The verdict about other words counts only against a verdict that stands here.
+      if (holdsMore(own)) { if (holdsMore({...draft, ...(edit && own.status && {status:edit.status})}, own)) hidden.push(row); }
+      else if (holdsMore(draft)) { drafts.set(row.id, draft); added.push(row); }
+    }
+    const edited = added.filter(row => changed.some(({now}) => now === row));
+    const text = ['직전 기사로 되돌렸습니다. 그때 기록한 판단과 초안을 다시 불러왔습니다.',
+      moved && '그 뒤에 자료가 바뀌어 다시 확인할 초안으로 옮긴 판단은 ' + moved + '개입니다.',
+      added.length && '방금까지 보던 기사에서 새로 적은 ' + rowNumbers(added, rows) + ' 문장의 내용은 확인 전 초안으로 옮겼습니다.',
+      edited.length && editedText(edited, rows),
+      hidden.length && rowNumbers(hidden, rows) + ' 문장은 두 기사에 적은 내용이 달라 그때 것을 불러왔습니다.',
+      gone && '이 기사에 없는 문장에 적은 내용 ' + gone + '개는 넣지 않았습니다.',
+      (hidden.length || gone) && '빠진 내용은 ‘' + byId('undo-article').textContent + '’를 한 번 더 누르면 다시 나오고, 기사를 또 고치면 사라집니다.'];
+    return {unseen:hidden.length + gone, text:text.filter(Boolean).join(' ')};
+  }
+  const editedText = (edited, rows) => '고친 ' + rowNumbers(edited, rows) + ' 문장은 이유와 자료만 옮겼으니 판단을 새로 고르세요.';
+  function changeQuestion(changed, lost) {
+    if (measured) return lost.length && '검토한 구간 또는 주변 문맥이 달라져 이전 입력 ' + lost.length + '개를 새 기사에 옮길 수 없습니다. 계속할까요? 취소하면 기존 기사를 유지하므로 작업 파일을 먼저 저장할 수 있습니다.';
+    const parts = [changed.length && '고친 문장 ' + rowNumbers(changed.map(({old}) => old)) + ' · 이유와 자료는 옮기지만 판단은 새로 골라야 합니다.',
+      lost.length && '옮길 곳을 찾지 못한 문장 ' + rowNumbers(lost) + ' · 적은 내용이 새 기사에 이어지지 않습니다.',
+      earlier?.unseen && '직전 기사에만 남은 내용 ' + earlier.unseen + '개 · 계속하면 더는 불러올 수 없습니다.'].filter(Boolean);
+    return parts.length && [...parts, '그 밖에 기록한 판단은 모두 다시 확인할 초안이 됩니다.', '계속할까요? 계속한 뒤에도 이 창에서는 문장 검토의 ‘' + byId('undo-article').textContent + '’로 지금 상태를 다시 불러올 수 있습니다. 취소하면 기존 기사를 유지합니다.'].join('\n');
+  }
+  // Everything that belongs to the text of the article. The date, the views and the sources stay.
+  function articleState() {
+    return {article, receipts, drafts, unplaced, blindReview, currentId, articleAssessment, articleAssessmentDraft, shown,
+      url:byId('share-article-url').value, phrases:[...sourcePhrases]};
+  }
+  function restoreArticle(state) {
+    ({receipts, unplaced, blindReview, currentId, articleAssessment, articleAssessmentDraft, shown} = state);
+    drafts = new Map([...state.drafts].map(([rowId, draft]) => [rowId, withoutTicks(draft)]));
+    const before = shown.sources;
+    // Joining the letters of an old file changed its sources, too, in either direction. An edit by the editor stays.
+    const plain = source => JSON.stringify(joinedSource(source));
+    sources = sources.map(source => before.find(old => plain(old) === plain(source)) || source);
+    return releaseRecords(state.article, before, sources).moved.length;
+  }
+  const askToJoin = () => !blindReview && !!looseParts() &&
+    confirm('이 작업의 ' + looseParts() + '가 풀어진 한글 자모로 저장돼 있어 확인할 점이 제대로 안내되지 않습니다. 자모를 합칠까요? 기록한 판단은 다시 확인할 초안이 됩니다. 다른 편집자와 같은 기사를 나눠 평가하는 중이면 취소하세요. 취소하면 지금 글자와 판단을 그대로 둡니다.');
+  // Set while the button for the step back sends the form. Joining only the letters of the sources
+  // leaves the article as it is, so its text does not tell the two states apart.
+  let goingBack = false;
   byId('article-form').addEventListener('submit', event => {
     event.preventDefault();
-    const text = currentArticleDraft();
-    if (!text.trim()) return message('article-status', '검토할 기사를 붙여 넣으세요.', true);
+    const typed = currentArticleDraft();
+    if (!typed.trim()) return message('article-status', '검토할 기사를 붙여 넣으세요.', true);
     try {
       let recoveryMessage = '';
-      if (article !== text && result) {
-        const {rows} = engine.prepare(text, sources);
-        const {recovered, unmapped} = carryDrafts(rows);
-        if (unmapped && !confirm('검토한 구간 또는 주변 문맥이 달라져 이전 입력 ' + unmapped + '개를 새 기사에 옮길 수 없습니다. 계속할까요? 취소하면 기존 기사를 유지하므로 작업 파일을 먼저 저장할 수 있습니다.')) {
-          setArticleDraft(article);
-          byId('workspace').hidden = false;
-          showBlindNotice();
-          message('article-status', '기존 기사와 판단을 유지했습니다. 이전 작업을 보관하려면 작업 파일을 내려받으세요.');
-          return;
+      // An article that has its judgments keeps its letters until the editor agrees.
+      const join = typed === article && !goingBack && (hasCommittedArticle ? askToJoin() : !!looseParts());
+      const asSaved = typed === article ? hasCommittedArticle && !join : typed === earlier?.article;
+      const text = asSaved ? typed : joined(typed), changes = article !== text || join || goingBack;
+      const back = changes && earlier?.article === text ? earlier : null;
+      let wasLoose = text !== typed;
+      if (changes && result) {
+        const before = articleState(), {rows} = engine.prepare(text, sources);
+        if (back) {
+          const {unseen, text:told} = stepBack(back, rows);
+          before.unseen = unseen;
+          recoveryMessage = told;
+        } else {
+          const {recovered, changed, lost} = carryDrafts(rows);
+          const question = changeQuestion(changed, lost);
+          if (question && !confirm(question)) {
+            setArticleDraft(article);
+            byId('workspace').hidden = false;
+            showBlindNotice();
+            message('article-status', '기존 기사와 판단을 유지했습니다. 이전 작업을 보관하려면 작업 파일을 내려받으세요.');
+            return;
+          }
+          drafts = recovered;
+          receipts = [];
+          unplaced = null;
+          currentId = null;
+          // No receipt is left that rests on the letters of these sources.
+          const composed = sources.map(joinedSource);
+          wasLoose ||= JSON.stringify(composed) !== JSON.stringify(sources);
+          sources = composed;
+          if (recovered.size || lost.length) recoveryMessage = '이전 입력 ' + recovered.size + '개를 확인 전 초안으로 옮겼습니다.' +
+            (measured ? ' 문맥이 달라 옮기지 않은 입력은 ' + lost.length + '개입니다.'
+              : (changed.length ? ' ' + editedText(changed.map(({now}) => now), rows) : '') +
+                (lost.length ? ' 옮길 곳을 찾지 못한 입력은 ' + lost.length + '개입니다.' : ''));
+          if (blindReview) {
+            blindReview = null;
+            recoveryMessage = ['원문을 변경해 A/B 표지를 해제했습니다.', recoveryMessage].filter(Boolean).join(' ');
+          }
+          // A corrected article keeps its date and the answers. Another article has its own.
+          const answers = asksViews() ? [byId('article-date').value.trim() && '기사 날짜',
+            viewFields.some(key => byId('views-' + key).value.trim()) && '빠진 관점의 답'].filter(Boolean) : [];
+          if (answers.length && result.rows.length && !rows.some(row => result.rows.some(old => joined(old.text) === row.text))) {
+            recoveryMessage = [recoveryMessage, '새 글에 이전 기사의 문장이 없습니다. 다른 기사라면 그대로 남아 있는 ' + answers.join('와 ') + '도 고치세요.'].filter(Boolean).join(' ');
+          }
         }
-        drafts = recovered;
-        receipts = [];
-        unplaced = null;
-        currentId = null;
-        if (recovered.size || unmapped) recoveryMessage = '이전 입력 ' + recovered.size + '개를 확인 전 초안으로 옮겼습니다. 문맥이 달라 옮기지 않은 입력은 ' + unmapped + '개입니다.';
-        if (blindReview) {
-          blindReview = null;
-          recoveryMessage = ['원문을 변경해 A/B 표지를 해제했습니다.', recoveryMessage].filter(Boolean).join(' ');
-        }
-        // A corrected article keeps its date and the answers. Another article has its own.
-        const typed = asksViews() ? [byId('article-date').value.trim() && '기사 날짜',
-          viewFields.some(key => byId('views-' + key).value.trim()) && '빠진 관점의 답'].filter(Boolean) : [];
-        if (typed.length && result.rows.length && !rows.some(row => result.rows.some(old => old.text === row.text))) {
-          recoveryMessage = [recoveryMessage, '새 글에 이전 기사의 문장이 없습니다. 다른 기사라면 그대로 남아 있는 ' + typed.join('와 ') + '도 고치세요.'].filter(Boolean).join(' ');
-        }
+        earlier = measured ? null : before;
       }
+      if (wasLoose) recoveryMessage = ['풀어진 한글 자모를 합쳤습니다.', recoveryMessage].filter(Boolean).join(' ');
       latestImport++;
       const first = !hasCommittedArticle;
       if (article !== text) {
-        byId('share-article-url').value = '';
+        byId('share-article-url').value = back?.url || '';
         sourcePhrases.clear();
+        for (const [binding, phrase] of back?.phrases || []) sourcePhrases.set(binding, phrase);
       }
       article = text;
       setArticleDraft(text);
       hasCommittedArticle = true;
       showBlindNotice();
       dirty = true;
-      refresh();
+      const dropped = refresh();
+      if (back) recoveryMessage += droppedText(dropped);
       byId('article-panel').open = false;
       message('review-status', recoveryMessage);
       if (first && asksViews() && !hasViews()) askViews();
       else focusCase();
     } catch (err) { message('article-status', err.message, true); }
+  });
+  byId('undo-article').addEventListener('click', () => {
+    setArticleDraft(earlier.article);
+    goingBack = true;
+    byId('article-form').requestSubmit();
+    goingBack = false;
   });
   byId('article').addEventListener('input', () => {
     clearFieldCopy();
@@ -1434,15 +1630,20 @@
       byId('source-locator').focus();
       return;
     }
+    askAboutCarriedDetails();
     if (!byId('source-location-review').hidden && !byId('source-location-checked').checked) {
       message('source-status', '등록하려면 위 확인 위치와 발췌문, 자료 이름·주소·판본을 원문에서 대조한 뒤 확인란을 선택하세요.', true);
       byId('source-location-checked').focus();
       return;
     }
-    const source = Object.fromEntries(sourceFields.map(field => {
+    const typed = Object.fromEntries(sourceFields.map(field => {
       const value = byId('source-' + field).value;
       return [field, field === 'excerpt' ? value : value.trim()];
     }));
+    // A field that the editor left alone keeps the letters of its file.
+    const stored = sources.find(s => s.id === editingId), source = joinedSource(typed);
+    for (const field of sourceFields) if (typed[field] === stored?.[field]) source[field] = typed[field];
+    const wasLoose = sourceFields.some(field => source[field] !== typed[field]);
     let n = sources.length + 1;
     while (sources.some(s => s.id === 'source-' + n)) n++;
     source.id = editingId || 'source-' + n;
@@ -1464,23 +1665,10 @@
           return;
         }
       }
-      // Editing a cited source invalidates the receipts that cite it. Keep the reviewer's
-      // input as an unconfirmed draft instead of blanking the sentence.
-      const kept = new Set(engine.prepare(article, next, receipts).rows.filter(r => r.receipt || r.priorDecision).map(r => r.id));
-      const moved = engine.report(article, sources, receipts).rows.filter(r => (r.receipt || r.priorDecision) && !kept.has(r.id));
       const comparison = !editingId && rubric.restoreDraft(result, sources, articleAssessmentDraft)?.entries.standards;
-      const cited = moved.filter(row => {
-        const {sourceIds, contentSourceIds = []} = row.receipt || row.priorDecision;
-        return [...sourceIds, ...contentSourceIds].includes(editingId);
-      });
+      const {moved, cited} = releaseRecords(article, sources, next);
       const linked = moved.length - cited.length;
       sources = next;
-      for (const row of moved) {
-        // Without a changed citation, the new list showed that two cited sources are one document.
-        drafts.set(row.id, {...draftFrom(inputOf(row.id, row.receipt || row.priorDecision)),
-          ...(cited.includes(row) ? {sourceEdit:true} : {sourceLink:true})});
-      }
-      receipts = receipts.filter(r => !moved.some(row => row.id === r.rowId));
       if (rowDraft) {
         rowDraft.sourceIds.push(source.id);
         drafts.set(currentId, rowDraft);
@@ -1499,14 +1687,13 @@
         message('review-status', '새 자료를 이 문장의 대조 자료로 선택했습니다. 발췌문과 판단 범위를 확인한 뒤 기록하세요.');
       }
       const marked = rubric.evaluate(result, sources, articleAssessment).saved?.sourcesChanged?.length;
-      message('source-status', ['원자료를 저장했습니다.',
+      message('source-status', ['원자료를 저장했습니다.', wasLoose && '자료의 풀어진 한글 자모를 합쳤습니다.',
         cited.length && '이 자료를 인용한 판단 ' + cited.length + '개를 다시 확인할 초안으로 옮겼습니다.',
         linked && '발언 자료와 내용 자료가 같은 문서로 드러난 판단 ' + linked + '개를 다시 확인할 초안으로 옮겼습니다.',
         !moved.length && '문장 검토에서 연결할 수 있습니다.',
         markCount().length && '자료가 추가되거나 바뀌어 다시 볼 판단은 ' + result.sourcesChangedCount + '개입니다.',
         marked && '다시 볼 기사 평가는 ' + marked + '개입니다.',
-        dropped.length && '기사 평가에서 이 자료를 인용한 내용을 뺐습니다. 다시 평가할 항목 · ' + dropped.map(dimensionTitle).join(', ')
-      ].filter(Boolean).join(' '));
+      ].filter(Boolean).join(' ') + droppedText(dropped));
     } catch (err) { message('source-status', err.message, true); }
   });
   byId('go-add-source').addEventListener('click', () => openSourceTools(false));
@@ -1872,15 +2059,16 @@
     return card;
   }
   function findPassages(keepPublisherTag = false) {
-    const text = byId('document-text').value;
-    const query = byId('document-query').value.trim();
+    const typed = ['document-text', 'document-query', 'search-context', 'source-phrase'].map(id => byId(id).value);
+    const [text, typedQuery, typedContext, phrase] = typed.map(joined);
+    const query = typedQuery.trim();
     const area = byId('finder-results');
     area.replaceChildren();
     if (!text.trim() || !query) return message('finder-status', '원자료 본문과 찾을 표현을 입력하세요.', true);
-    const articleContext = byId('search-context').value.trim();
+    const articleContext = typedContext.trim();
     const separateContext = articleContext && articleContext !== query;
     const original = window.JournalEvidenceSearch.search(text, query, {articleContext, pdfSha256:window.JournalDocumentFile?.pdfSha256});
-    const lookup = window.JournalEvidenceFinder.withSourcePhrase(text, query, byId('source-phrase').value, original, {keepPublisherTag:keepPublisherTag === true});
+    const lookup = window.JournalEvidenceFinder.withSourcePhrase(text, query, phrase, original, {keepPublisherTag:keepPublisherTag === true});
     const passages = lookup.passages;
     let rows;
     const ambiguities = window.JournalEvidenceFinder.tableAmbiguities(text, query);
@@ -1888,7 +2076,8 @@
     if (!lookup.fiscalTable && !lookup.transcript && !lookup.labourScope && !lookup.householdScope && !lookup.wageBasis) {
       for (const p of passages) if (!p.years && !p.annualRate && !p.changeRows && !p.labourYearRows) annualRows.set(p, window.JournalEvidenceColumns.inspectAnnualRow(text, query, p));
     }
-    const notices = [];
+    const notices = [text, typedQuery, typedContext, phrase].some((value, i) => value !== typed[i])
+      ? ['본문이나 찾을 표현의 풀어진 한글 자모를 합쳐 찾았습니다.'] : [];
     if ([...annualRows.values()].some(row => row?.scopeIssue === 'population'))
       notices.push('질문의 대상이나 범위를 이 표의 열에서 확인하기 어렵습니다. 해당 지역·집단·분야를 따로 집계한 자료인지 확인하세요.');
     if (lookup.notice) notices.push(lookup.notice);
@@ -2179,12 +2368,16 @@
       byId('source-pdfPage').value = '';
       message('source-status', '문서 주소를 바꿨습니다. 새 주소에서 확인한 PDF 쪽번호를 입력하세요.');
     }
-    if (!byId('source-location-review').hidden && ['source-title', 'source-url', 'source-version', 'source-pdfPage', 'source-locator', 'source-excerpt'].includes(event.target.id)) {
-      setLocationReview(!staleDetailsOnly || keepsDetails(), false, staleDetailsOnly);
+    if (!byId('source-location-review').hidden && ['source-title', 'source-url', 'source-version', 'source-pdfPage', 'source-locator', 'source-excerpt',
+      ...(staleDetailsOnly && !measured ? ['source-originUrl'] : [])].includes(event.target.id)) {
+      // Without an excerpt there is nothing that the details could be wrong for.
+      const asks = (staleDetailsOnly === 'origin' ? strayOrigin() : keepsDetails()) && (measured || !!byId('source-excerpt').value.trim());
+      setLocationReview(!staleDetailsOnly || asks, false, staleDetailsOnly);
     }
     if (event.target.id === 'source-excerpt' && detailsFrom?.file && event.target.value.trim() && keepsDetails() &&
-        !hasExcerpt(detailsFrom.text, event.target.value)) setLocationReview(true, false, byId('source-location-review').hidden || staleDetailsOnly);
-    if (['title', 'url', 'version'].includes(documentField)) claimTypedDetails();
+        !hasExcerpt(detailsFrom.text, event.target.value)) setLocationReview(true, false, byId('source-location-review').hidden || !!staleDetailsOnly);
+    if (['title', 'url', 'version', ...(measured ? [] : ['originUrl'])].includes(documentField)) claimTypedDetails();
+    askAboutCarriedDetails();
     sourceDraftEdited();
   });
   byId('return-source-draft').addEventListener('click', () => {
@@ -2226,6 +2419,7 @@
       const previousDraft = drafts.get(currentId);
       drafts.set(currentId, {...decisionDraft(), afterEdit: previousDraft?.afterEdit === true, ...(previousDraft?.sourceEdit ? {sourceEdit: true} : {}), ...(previousDraft?.sourceLink ? {sourceLink: true} : {}),
         ...(previousDraft?.recorded && {recorded: previousDraft.recorded}),
+        ...(previousDraft?.formerText && {formerText: previousDraft.formerText}),
         ...speechRecovery(previousDraft, previousDraft?.speechRecovery && 'edited')});
       const prior = receipts.find(r => r.rowId === currentId);
       const pending = !!workspace.draftChangesRecord(drafts.get(currentId), prior);
@@ -2281,7 +2475,7 @@
       format: schema, article: hasCommittedArticle ? article : '', sources, receipts, demo, articleAssessment, articleAssessmentDraft, articleDraft: currentArticleDraft(),
       rowFilter: byId('row-filter').value,
       ...(blindReview ? {blindReview} : hasViews() ? {missingViews:currentViews()} : {}),
-      ...(byId('article-date').value.trim() && {articleDate:byId('article-date').value}),
+      ...(!blindReview && byId('article-date').value.trim() && {articleDate:byId('article-date').value}),
       rowDrafts, currentId, sourceDraft: {id: editingId, prefillId, fields: sourceFormData(),
         ...(prefillId && typedDocumentFields.size && {typedDocumentFields:[...typedDocumentFields]}),
         ...(sourcePdfHash ? {pdfSha256:sourcePdfHash} : {}),
@@ -2458,7 +2652,8 @@
       showSummary();
     }
     const refused = checked.rows.filter(row => row.priorDecision || row.attributionDraft).length;
-    const again = trust && refused ? ' 판정 기준이 바뀌어 다시 기록할 판단이 ' + refused + '개 있습니다. 그 문장을 열면 전에 적은 내용이 나옵니다.' : '';
+    const again = (trust && refused ? ' 판정 기준이 바뀌어 다시 기록할 판단이 ' + refused + '개 있습니다. 그 문장을 열면 전에 적은 내용이 나옵니다.' : '') +
+      (!blindReview && looseParts() ? ' 이 작업의 ' + looseParts() + '는 풀어진 한글 자모로 저장돼 있습니다. ‘검토할 기사’를 열어 ‘검토 목록 만들기’를 누르면 합칠 수 있습니다.' : '');
     if (unplaced) {
       message('file-status', '작업 파일을 열었습니다. ' + unplacedText() + again);
       return;
@@ -2469,7 +2664,7 @@
     }
     const restoredCount = result.rows.filter(row => row.receipt).length;
     message('file-status', trust ? '작업 파일을 열었습니다. 확정한 기사와 등록된 원자료에 연결된 문장 판단은 ' + restoredCount + '건입니다.' + again
-      : '기사와 원자료를 열었습니다. 각 문장을 새로 검토하세요.');
+      : '기사와 원자료를 열었습니다. 각 문장을 새로 검토하세요.' + again);
   }
   byId('save-review-input').addEventListener('click', exportReviewInput);
   byId('save-work').addEventListener('click', exportWork);

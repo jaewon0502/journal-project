@@ -56,7 +56,7 @@ function open(t, suffix = '', configureWindow) {
     chosen:list => p.boxes(list).filter(box => box.checked).map(box => box.value),
     tick(list, id) { p.boxes(list).find(box => box.value === id).click(); },
     addSource(source, button = 'source-save') {
-      for (const [key, value] of Object.entries(source)) if (key !== 'id') el('source-' + key).value = value;
+      for (const [key, value] of Object.entries(source)) if (key !== 'id') set('source-' + key, value);
       el('source-form').requestSubmit(el(button));
     },
     // Sources stand in the order in which they were added.
