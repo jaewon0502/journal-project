@@ -1,0 +1,193 @@
+//! Passages that state a sum of public money at one stage of a budget.
+
+use super::index::IndexedSource;
+use super::says_when_or_which;
+use crate::period::Period;
+use crate::source::Source;
+use crate::terms::{Terms, has_digit, terms};
+use journal_source::fiscal::{self, Clause, Stage};
+use journal_source::js::{is_space, trim, unique};
+use journal_source::re;
+
+/// A clause of a source with its budget stage.
+pub(super) struct BudgetPassage {
+    clause: Clause,
+    pub words: Terms,
+    has_amount: bool,
+}
+
+/// Whether a clause states an amount, or a bare number under a heading that names the unit.
+fn states_amount(text: &str, heading: &str) -> bool {
+    let amount = re!(
+        r"\d[\d,.]*\s*(?:[십백천만억조]+\s*)?(?:원|%|퍼센트)|\d[\d,.]*\s*[억조](?=\s|[.,]|$)|(?:전액\s*삭감|전액\s*불용|영\s*원)"
+    );
+    let date = re!(r"\d+\s*(?:회계연도|년도|년|분기|월|일|쪽)");
+    let unit_in_heading = re!(r"(?:단위\s*[:：]?\s*[(（]?\s*|[(（]\s*)(?:[십백천만억조]+\s*)?원");
+    let final_number = re!(r"\d[\d,.]*\s*$");
+    amount.test(text)
+        || (unit_in_heading.test(heading)
+            && final_number.test(trim(&date.replace_all(text, |_| String::new()))))
+}
+
+fn budget_passages(source: &Source) -> Vec<BudgetPassage> {
+    let heading = source.heading();
+    let mut passages: Vec<_> = fiscal::clauses(&source.excerpt)
+        .into_iter()
+        .map(|clause| BudgetPassage {
+            words: terms(&clause.text, true),
+            has_amount: states_amount(&clause.text, &heading),
+            clause,
+        })
+        .collect();
+    if passages.iter().any(|passage| passage.clause.stage.is_some()) {
+        return passages;
+    }
+    let header_stage = fiscal::request(&source.locator).or_else(|| fiscal::request(source.title()));
+    let other_stage = re!(
+        r"예정|계획|전망|미정|미공개|아직|보류|부결|예상|요구|요청|제출안|정부안|본예산|의결|승인|확정|가결|집행|지출|지급|결산|공개되지|않|못했|아니|아닌|취소|무산"
+    );
+    // A labeled table can omit its measure in an individual amount cell.
+    // A cover title alone also appears on forecasts and withheld figures.
+    for passage in &mut passages {
+        let text = &passage.clause.text;
+        let other_measure = header_stage == Some(Stage::Spent)
+            && (fiscal::other_execution_measure(text) || fiscal::other_execution_measure(&source.locator));
+        if passage.has_amount && !other_measure && !other_stage.test(text) {
+            passage.clause.stage = header_stage;
+        }
+    }
+    passages
+}
+
+/// The amount that a claim asks about.
+pub(super) struct BudgetQuestion<'c> {
+    pub stage: Stage,
+    period: Period,
+    project: Option<String>,
+    /// The words that identify the amount when the claim names no project.
+    subject: Vec<&'c str>,
+}
+
+/// The words of a claim that say what the money is for.
+fn subject_words(claim: &Terms) -> Vec<&str> {
+    let budget_vocabulary = re!(
+        r"^(?:사업|항목|규모|금액|총액|부처|국회|정부|의회|요구|신청|제출|의결|배정|편성|확정|예산|본예산|결산|집행|지출|실적|실제|당초|년도|회계연도|전년|작년|금년|지난해|올해|내년|대비|얼마|원(?:이다|이었다|이었다고|인가|입니까)|늘었다|줄었다|사업비)(?:안|서|액|본|액수|된|한|도|비|량)?$"
+    );
+    let words = claim.ordered.iter().map(String::as_str);
+    words
+        .filter(|word| {
+            !says_when_or_which(word)
+                && !has_digit(word)
+                && !budget_vocabulary.test(word)
+                && fiscal::stages(word).is_empty()
+        })
+        .collect()
+}
+
+fn without_dots(text: &str) -> String {
+    text.replace(['·', 'ㆍ', '・'], "")
+}
+
+/// Whether a text without spaces and dots has every word of a project name.
+fn names_project(compact: &str, project: &str) -> bool {
+    project.split(' ').all(|part| compact.contains(part))
+}
+
+impl<'c> BudgetQuestion<'c> {
+    /// `None` when the text does not ask about a budget stage.
+    pub fn read(text: &str, claim: &'c Terms) -> Option<Self> {
+        let stage = fiscal::request(text)?;
+        let project = fiscal::project(text);
+        let subject = if project.is_none() { subject_words(claim) } else { vec![] };
+        Some(Self { stage, period: Period::fiscal(text), project, subject })
+    }
+
+    /// Whether the source is about the same project or subject.
+    pub fn same_subject(&self, candidate: &IndexedSource) -> bool {
+        match &self.project {
+            Some(project) => names_project(&without_dots(&candidate.compact), project),
+            None => self.subject.iter().all(|word| candidate.words.has(word)),
+        }
+    }
+
+    fn matches(&self, passage: &BudgetPassage, candidate: &IndexedSource, heading: &str) -> bool {
+        if passage.clause.stage != Some(self.stage) || !passage.has_amount {
+            return false;
+        }
+        let Some(project) = &self.project else {
+            return self.subject.iter().all(|word| candidate.heading.has(word) || passage.words.has(word));
+        };
+        let own = passage.clause.project.as_deref().unwrap_or_default();
+        let part_of_project = |part: &str| part.is_empty() || project.split(' ').any(|p| p == part);
+        let compact = without_dots(&format!("{heading} {} {own}", passage.clause.text)).replace(is_space, "");
+        own.split(' ').all(part_of_project) && names_project(&compact, project)
+    }
+
+    /// The passages that state the wanted amount for the wanted period.
+    ///
+    /// A document can cite last year's approved sum next to this year's request, so
+    /// dates belong to the passage that actually names each measure.
+    pub fn passages<'s>(&self, candidate: &'s IndexedSource) -> Vec<&'s BudgetPassage> {
+        let source = candidate.source;
+        let heading = source.heading();
+        let all = candidate.budget_passages.get_or_init(|| budget_passages(source));
+        let passages: Vec<_> =
+            all.iter().filter(|passage| self.matches(passage, candidate, &heading)).collect();
+        if passages.is_empty() {
+            return vec![];
+        }
+        let texts: Vec<_> = passages.iter().map(|passage| passage.clause.text.as_str()).collect();
+        let named = Period {
+            years: unique(passages.iter().flat_map(|passage| passage.clause.years.iter().cloned())),
+            ..Period::fiscal(&texts.join(" "))
+        };
+        let (locator, title) = (Period::fiscal(&source.locator), Period::fiscal(source.title()));
+        let wanted = self.period.parts();
+        let covers_period = wanted.iter().enumerate().all(|(i, wanted)| {
+            let available = [&named, &locator].map(|period| period.parts()[i]);
+            let available = available.into_iter().find(|part| !part.is_empty()).unwrap_or(title.parts()[i]);
+            wanted.iter().all(|value| available.contains(value))
+        });
+        if !covers_period {
+            return vec![];
+        }
+        // A multi-year source can answer the question while its other figures are irrelevant.
+        let in_period = |passage: &&BudgetPassage| {
+            let own = Period { years: passage.clause.years.clone(), ..Period::fiscal(&passage.clause.text) };
+            wanted.iter().enumerate().all(|(i, wanted)| {
+                wanted.is_empty()
+                    || named.parts()[i].is_empty()
+                    || wanted.iter().any(|value| own.parts()[i].contains(value))
+            })
+        };
+        passages.into_iter().filter(in_period).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::index::Index;
+    use super::*;
+
+    fn found(claim: &str, locator: &str, excerpt: &str) -> Option<usize> {
+        let words = terms(claim, false);
+        let sources = [Source { locator: locator.into(), excerpt: excerpt.into(), ..Source::default() }];
+        let index = Index::new(&sources);
+        Some(BudgetQuestion::read(claim, &words)?.passages(&index.sources[0]).len())
+    }
+
+    #[test]
+    fn a_bare_number_needs_a_unit_in_the_heading() {
+        assert!(states_amount("결산액 7억 원", "") && states_amount("결산액 700", "단위: 백만원"));
+        assert!(!states_amount("결산액 700", "") && !states_amount("결산 2024년", "단위: 원"));
+    }
+
+    #[test]
+    fn the_stage_and_the_year_must_match() {
+        let claim = "2024년 도서관 결산액은 7억 원이다.";
+        assert_eq!(found(claim, "결산서", "2024년 도서관 결산액 7억 원"), Some(1));
+        assert_eq!(found(claim, "결산서", "2023년 도서관 결산액 7억 원"), Some(0));
+        assert_eq!(found(claim, "예산서", "2024년 도서관 요구액 7억 원"), Some(0));
+        assert_eq!(found("도서관이 문을 열었다.", "", ""), None);
+    }
+}

@@ -1,15 +1,15 @@
-//! Port of `docs/reader/evidence-trend.js`: locate comparable annual changes in
-//! layout-preserving text. A hit is a source row with labelled years, never a
-//! verdict about the article or its publication date.
+//! Port of `tools/rust_parity/reference/evidence-trend.js`: locate comparable
+//! annual changes in layout-preserving text. A hit is a source row with labelled
+//! years, never a verdict about the article or its publication date.
 
 use crate::js::{self, Caps, Re};
 use crate::re;
 use crate::source::{Row, lines};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
 /// What the search found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum State {
     Candidates,
@@ -21,7 +21,7 @@ pub enum State {
 }
 
 /// Why the search needs more context.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Reason {
     ComparisonUnit,
@@ -31,7 +31,7 @@ pub enum Reason {
 }
 
 /// Percent or percentage points.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RateUnit {
     #[serde(rename = "%")]
     Percent,
@@ -40,14 +40,14 @@ pub enum RateUnit {
 }
 
 /// A printed number under a year.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct YearValue {
     pub year: i32,
     pub value: String,
 }
 
 /// A printed difference from the year before.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     #[serde(flatten)]
     pub at: YearValue,
@@ -55,7 +55,7 @@ pub struct Change {
 }
 
 /// Two adjacent annual rates of one population.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnnualRate {
     pub population: String,
@@ -71,17 +71,17 @@ pub struct AnnualRate {
 }
 
 /// Years the claim mentions and the row does not have.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YearCoverage {
     pub missing_years: Vec<i32>,
 }
 
 /// A source row with the years of its columns.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrendRow<'t> {
-    #[serde(flatten)]
+    #[serde(flatten, borrow)]
     pub row: Row<'t>,
     pub matched: Vec<String>,
     pub context: Vec<Row<'t>>,
@@ -224,16 +224,11 @@ fn count_amounts(text: &str) -> Vec<Amount<'_>> {
         until = (found.get(2).is_some() && found.get(3).is_none()).then_some(found.end());
         if let Some(unit) = found.get(3) {
             let decimals = number.split_once('.').map_or(0, |(_, fraction)| fraction.len());
-            let high = if found.get(4).is_some() { sum + factor * decimal_step(decimals) } else { sum };
+            let high = if found.get(4).is_some() { sum + factor * js::decimal_step(decimals) } else { sum };
             amounts.push(Amount { unit, year, low: sum, high });
         }
     }
     amounts
-}
-
-/// `10 ** -decimals`. Parsing rounds correctly on every platform, unlike `powi`.
-fn decimal_step(decimals: usize) -> f64 {
-    format!("1e-{decimals}").parse().unwrap_or(0.0)
 }
 
 /// Read a header of ascending years. A two-digit year needs the year of the page.

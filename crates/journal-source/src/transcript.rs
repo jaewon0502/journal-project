@@ -1,18 +1,18 @@
-//! Port of `docs/reader/evidence-transcript.js`: navigate quoted claims to
-//! explicitly attributed turns in Korean minutes, and show the printed speaker
-//! label above an English paragraph.
+//! Port of `tools/rust_parity/reference/evidence-transcript.js`: navigate quoted
+//! claims to explicitly attributed turns in Korean minutes, and show the printed
+//! speaker label above an English paragraph.
 
 use crate::js::{self, Caps, Re};
 use crate::re;
 use crate::source::{Row, lines};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const ROLE: &str = "[가-힣]{0,12}(?:위원장|위원|의원|장관|차관|국장|시장|도지사|군수|구청장|교육감|총리|청장|처장|실장|과장|본부장|단장|원장|정책관|담당관|감사관|대변인)";
 const NAME: &str = "[가-힣]{2,4}";
 
 /// How a passage is tied to the quoted speaker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SpeakerMatch {
     /// The words are in the speaker's own turn.
@@ -22,11 +22,11 @@ pub enum SpeakerMatch {
 }
 
 /// The speaker header of a passage and the text from it to the passage.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeakerExcerpt<'t> {
     pub label: &'t str,
-    #[serde(flatten)]
+    #[serde(flatten, borrow)]
     pub header: Row<'t>,
     #[serde(rename = "match")]
     pub matched_by: SpeakerMatch,
@@ -35,9 +35,9 @@ pub struct SpeakerExcerpt<'t> {
 }
 
 /// A line to compare with the quotation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranscriptPassage<'t> {
-    #[serde(flatten)]
+    #[serde(flatten, borrow)]
     pub row: Row<'t>,
     /// Always empty here: other finders list matched words in it.
     pub matched: Vec<String>,

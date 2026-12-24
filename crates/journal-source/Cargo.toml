@@ -13,6 +13,7 @@ workspace = true
 # ECMAScript regex semantics (lookbehind, \s, \d) keep the ported patterns identical to the JavaScript originals.
 regress = "0.12"
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
 unicode-normalization = "0.1"
 
 [dev-dependencies]

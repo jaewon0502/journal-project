@@ -3,7 +3,7 @@
 use super::*;
 use std::borrow::Cow;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReserveRow {
     pub row_label: String,
@@ -12,7 +12,7 @@ pub struct ReserveRow {
 }
 
 /// An expenditure row of a reserve fund breakdown by use.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReserveUse {
     pub row_label: String,
@@ -30,7 +30,7 @@ pub struct ReserveUse {
     pub clause: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExampleUse {
     pub label: String,
     pub spent: String,

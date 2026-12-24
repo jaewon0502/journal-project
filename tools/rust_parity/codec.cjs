@@ -5,8 +5,10 @@ function encode(value) {
   if (typeof value === 'function') return {$function: true};
   if (typeof value === 'bigint') return {$bigint: value.toString()};
   if (typeof value === 'number' && !Number.isFinite(value)) return {$number: String(value)};
-  if (value instanceof Set) return {$set: [...value].map(encode)};
-  if (value instanceof Map) return {$map: [...value].map(pair => pair.map(encode))};
+  // The tag also names a Set or Map that a test page created.
+  const tag = Object.prototype.toString.call(value);
+  if (tag === '[object Set]') return {$set: [...value].map(encode)};
+  if (tag === '[object Map]') return {$map: [...value].map(pair => pair.map(encode))};
   if (Array.isArray(value)) return Array.from(value, encode);
   if (value && typeof value === 'object')
     return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).map(([k, v]) => [k, encode(v)]));
@@ -22,5 +24,12 @@ function decode(value) {
   if ('$map' in value) return new Map(value.$map.map(pair => pair.map(decode)));
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, decode(v)]));
 }
-const modules = ['fiscal', 'fiscal-table', 'period', 'columns', 'transcript', 'trend'];
-module.exports = {encode, decode, modules};
+// The modules of crates/journal-source.
+const evidence = ['fiscal', 'fiscal-table', 'period', 'columns', 'transcript', 'trend', 'finder', 'search'];
+// The modules of crates/journal-review, by file name.
+const review = ['factcheck-engine', 'field-citation', 'workspace-snapshot', 'article-rubric', 'revision-draft'];
+const modules = [...evidence, ...review];
+const fileOf = name => (evidence.includes(name) ? `evidence-${name}` : name) + '.js';
+// Both sides answer call number `line` at this time, in milliseconds.
+const clockAt = line => Date.UTC(2026, 0, 2, 3, 4, 5, 6) + line * 86_399_001;
+module.exports = {encode, decode, evidence, review, modules, fileOf, clockAt};
