@@ -16,6 +16,7 @@ mod derive;
 mod lists;
 mod parse;
 mod source;
+mod statistics;
 mod terms;
 mod units;
 
@@ -27,6 +28,7 @@ use journal_source::re;
 use parse::{Amount, Figure, Label, Reading, Sign};
 use serde::Serialize;
 use source::{Place, Source};
+use statistics::Statistic;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -270,6 +272,11 @@ impl<'a> Comparison<'a> {
                 None if amount.unit.fits(value.unit) => others.push(term),
                 None => {}
             }
+        }
+        // The rival of a ratio of risks is another ratio, and not the 95% of its interval.
+        if let Some(kind) = hits.first().map(|hit| hit.place.statistic).filter(|kind| *kind != Statistic::No)
+        {
+            others.retain(|other| other.place.statistic == kind);
         }
         if let Some(how) = shown {
             return match how {

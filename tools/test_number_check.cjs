@@ -126,3 +126,23 @@ test('300자 문장과 200 KB 글도 1초 안에 비교한다', () => {
   });
   assert.ok(Math.min(...times) < 1000, `${times} ms`);
 });
+
+test('신뢰구간과 p값은 계산에 쓰지 않고, 위험비는 1에서 뺀 값만 설명한다', () => {
+  for (const excerpt of ['hazard ratio, 0.80; 95% confidence interval [CI], 0.72 to 0.90', '위험비 0.80(95% 신뢰구간 0.72~0.90)',
+    'Death occurred in 412 of 3,010 patients in the drug group and in 503 of 3,005 in the placebo group (hazard ratio, 0.80; 95% confidence interval [CI], 0.72 to 0.90; P<0.001).',
+    'A primary end-point event occurred in 569 of 8803 patients (6.5%) and in 701 of 8801 (8.0%) (hazard ratio, 0.80; 95% CI, 0.72 to 0.90; P<0.001).',
+    'Death occurred in 40 patients (0.5%) in the drug group (hazard ratio, 0.80; 95% CI, 0.72 to 0.90).',
+    '구분\t위험비\t95% 신뢰구간\n사망\t0.80\t0.72-0.90\n입원\t0.74\t0.60-0.88']) {
+    assert.deepEqual(how('새 약은 사망 위험을 20% 낮췄다.', excerpt), ['1 - 0.80 = 20%'], excerpt);
+    for (const wrong of ['10%', '11%', '15%', '60%']) {
+      assert.deepEqual(notes(`새 약은 사망 위험을 ${wrong} 낮췄다.`, excerpt), [wrong + ' missing'], excerpt);
+      assert.deepEqual(how(`새 약은 사망 위험을 ${wrong} 낮췄다.`, excerpt), []);
+    }
+  }
+  // A rate, a share and a rise are no lower risk.
+  for (const sentence of ['사망률은 20%였다.', '환자의 20%가 부작용을 겪었다.', '사망 위험이 20% 커졌다.']) {
+    assert.deepEqual(notes(sentence, '위험비 0.80 (95% CI 0.72-0.90)'), ['20% missing'], sentence);
+  }
+  assert.deepEqual(how('격차는 2%포인트다.', '성장률 3~5%'), ['5% - 3% = 2%포인트']);
+  assert.deepEqual(how('환자는 25% 줄었다.', '95% 신뢰구간에서 환자는 120명에서 90명으로 줄었다.'), ['(120명 - 90명) ÷ 120명 = 25%']);
+});

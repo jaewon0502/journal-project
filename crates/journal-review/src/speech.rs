@@ -3,6 +3,7 @@
 mod claim;
 mod retold;
 mod scope;
+mod stated;
 mod telling;
 
 use crate::source::{Catalog, Source};

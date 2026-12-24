@@ -62,6 +62,8 @@
   // The study frame and the field study keep the steps that they were measured with.
   const measured = studyFrame || fieldHandoff;
   if (measured) {
+    // Without WebAssembly the page has its notice, and the frame still answers the study page.
+    try { engine.keepMeasuredRules(); } catch (_) {}
     byId('row-filter').querySelector('[value=marked]').remove();
     byId('verdict').querySelector('[value=no-claim]').remove();
     byId('article-date-part').hidden = true;

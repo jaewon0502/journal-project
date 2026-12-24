@@ -156,3 +156,53 @@ test('예전 경계로 저장한 판단은 글이 그대로인 행에만 다시 
     ['“도로를 넓혔다.” 구 관계자는 말했다.', 'pending'], ['도서관은 문을 닫았다.', 'held']]);
   assert.match(rows[1].reviewNote, /달라졌습니다/);
 });
+
+test('단정한 말은 어떤 전달 동사가 와도 확인과 충돌을 똑같이 기록할 수 있다', () => {
+  const said = '청년 실업률이 7%까지 올랐다';
+  const verdict = (text, contentStatus) => {
+    try {
+      return decide(row(text), {...decision, status: 'attribution', contentStatus, contentSourceIds: ['table'], contentChecked: true,
+        contentReason: '통계표와 대조했다.'}, sources).contentStatus;
+    } catch (error) { return error.message; }
+  };
+  const verbs = ['말했다', '밝혔다', '주장했다', '강조했다', '설명했다', '반박했다', '답했다', '전했다', '덧붙였다', '발표했다',
+    '했다', '비판했다', '지적했다', '썼다', '적었다', '꼬집었다', '우려했다', '호소했다', '토로했다', '일갈했다', '폭로했다', '날을 세웠다',
+    '경고했다', '몰아붙였다', '정부를 비판했다'];
+  for (const text of [...verbs.map(verb => `박 의원은 “${said}”고 ${verb}.`), ...verbs.map(verb => `박 의원은 ${said}고 ${verb}.`),
+    `“${said}”고 박 의원은 비판했다.`, '장관은 “우리 수출은 세계 6위”라고 말했다.', '박 의원은 “우리 시 재정자립도는 전국 최고”라고 했다.',
+    '박 의원은 “주민 90%가 찬성”이라고 썼다.', '박 의원은 “돈을 받지 않았다”고 적었다.']) {
+    for (const status of ['supported', 'contradicted']) assert.equal(verdict(text, status), status, text);
+  }
+  // No record contradicts a request, a question, a promise or a feeling. The refusal names the words.
+  for (const [text, words] of [[`박 의원은 “${said}”고 촉구했다.`, '촉구했다'], ['박 의원은 “예산을 늘려야 한다”고 호소했다.', '늘려야 한다'],
+    ['박 의원은 “왜 요금만 오르나”라고 비판했다.', '오르나'], ['박 의원은 “마음이 아프다”고 했다.', '아프다'],
+    ['박 의원은 “실업률은 7%이고 물가도 올랐다”고 지적했다.', '7%이고'], ['박 의원은 “무능한 정부다”라고 썼다.', '무능'],
+    ['박 의원은 “사랑한다”고 적었다.', '사랑한다'], ['박 의원은 “꼭 우승한다”고 했다.', '꼭 우승한다'],
+    ['박 의원은 “출마할 뜻이 있다”고 했다.', '출마할 뜻이'], ['박 의원은 “지방이 사라질지 모른다”고 우려했다.', '사라질지 모른다'],
+    [`박 의원은 “${said}”고 말한 장관을 비판했다.`, '말한 장관을 비판했다']]) {
+    assert.match(verdict(text, 'contradicted'), new RegExp(`이 문장은 ‘${words}’ 때문에`), text);
+  }
+  for (const text of [`박 의원은 “${said}”고 되물었다.`, '박 의원은 “예산을 늘리겠다”고 약속했다.', `박 의원은 “${said}”고 말하지 않았다.`]) {
+    assert.match(verdict(text, 'contradicted'), /부인·질문·약속/, text);
+  }
+});
+
+test('사실일 수 있는 말이 있어도 기사 자신의 의견은 의견으로 고를 수 있고, 사람에 대한 의혹과 행위는 그럴 수 없다', () => {
+  const line = '확인할 사실일 수 있는 말: ';
+  for (const [text, word] of [['요금 인상은 너무 성급했다.', '인상'], ['이번 감액은 납득하기 어렵다.', '감액'], ['선고 결과는 실망스럽다.', '선고'],
+    ['5년째 같은 변명이라니 답답하다.', '5년'], ['예산 삭감은 어리석은 선택이다.', '삭감']]) {
+    const {allowedStatuses, hints} = row(text);
+    assert.ok(allowedStatuses.includes('opinion'), text);
+    assert.equal(hints.at(-1), `${line}‘${word}’. 문장 전체가 의견일 때만 ‘의견·가치판단’을 고르세요.`);
+    assert.equal(decide(row(text), {...decision, status: 'opinion', reason: '필자의 평가다.'}, sources).status, 'opinion');
+  }
+  assert.ok(row('집행부는 귀를 닫았다.').allowedStatuses.includes('opinion'));
+  for (const text of ['이사장은 기금 2억 원을 빼돌렸다.', '김 의원은 표결에 불참했다.', '회식비 300만 원을 업체에 떠넘겼다.', '시장의 횡령 의혹이 있다.',
+    '체포된 김 씨는 상습범이다.', '집행부가 투표함을 바꿔치기했다.', '노조 집행부는 조합비로 술을 마셨다.', '교육청은 폭력 신고 5건을 덮었다.',
+    '선고 전날 판결문이 새어 나갔다.', '요금을 5% 인상했다.']) {
+    const {allowedStatuses, hints} = row(text);
+    assert.ok(!allowedStatuses.includes('opinion') && !hints.some(hint => hint.startsWith(line)), text);
+    assert.throws(() => decide(row(text), {...decision, status: 'opinion', reason: '필자의 평가다.'}, sources), text);
+  }
+  assert.equal(row('요금을 5% 인상했다.').allowedStatuses[0], 'fact');
+});

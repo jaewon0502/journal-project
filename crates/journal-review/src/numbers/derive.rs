@@ -9,6 +9,7 @@ use super::dates::Date;
 use super::lists::{Kind, lists};
 use super::parse::{Amount, Bound, Figure, Label, Reading};
 use super::source::{Source, words};
+use super::statistics::Statistic;
 use super::terms::{Series, Term, Vocabulary, largest};
 use super::units::Unit;
 use journal_source::js::{Re, after, unique};
@@ -180,7 +181,7 @@ impl<'a> Goal<'a> {
     pub fn derive(&self) -> Step {
         let (cue, near) = self.cue();
         let first = match self.amount.unit {
-            Unit::Percent => self.percent(cue, near),
+            Unit::Percent => self.lower_risk(cue, near).or(|| self.percent(cue, near)),
             Unit::Times => self.times(cue),
             _ => self.difference(cue).weak(!near),
         };
@@ -272,6 +273,46 @@ impl<'a> Goal<'a> {
         };
         let any = terms.iter().enumerate().any(|(i, a)| terms[i + 1..].iter().any(|b| exact(a, b)));
         if any { Step::Unsure } else { Step::None }
+    }
+
+    /// 위험비 0.80: the risk is 20% lower. Only a sentence that tells of a fall can mean that.
+    fn lower_risk(&self, cue: Cue, near: bool) -> Step {
+        let ratios = self.terms.iter().filter(|term| term.place.statistic == Statistic::Ratio);
+        let ratios = ratios.filter(|term| term.amount.unit == Unit::Bare && term.amount.value < 1.0);
+        let ratios: Terms = ratios.filter(|_| self.tells_of_a_fall(cue, near)).collect();
+        // 입원 0.80 is the ratio of another item than 사망 위험.
+        let mut fits = Fits::default();
+        for ratio in self.named(&ratios, u128::MAX) {
+            let how = || format!("1 - {}", ratio.text());
+            fits.add(self.is(100.0 * (1.0 - ratio.amount.value), how), true);
+        }
+        fits.settle()
+    }
+
+    /// Whether the figure says how much a risk fell: 20% 낮췄다, 20%의 사망 위험 감소, 예방 효과는 20%.
+    /// 사망률은 20%였다, 환자의 20%가 and 위험이 20% 커졌다 do not.
+    fn tells_of_a_fall(&self, cue: Cue, near: bool) -> bool {
+        // What else can fall is no risk, and a lower 생존율 is the opposite.
+        let other = re!(
+            r"(?:생존|완치|회복|비용|가격|약값|매출|예산|점유|체중|몸무게|혈압|혈당|콜레스테롤|기간|시간|점수)[가-힣]*(?:\s[가-힣]+)?[은는이가을를도]\s?(?:약\s|최대\s|평균\s)?$"
+        );
+        // 환자의 20%가 are a share, and 사망률이 20%로 or 20%까지 떨어졌다 ends there.
+        let level = re!(r"^(?:[은는가]\s|으?로(?![가-힣]))").test(self.tail)
+            || self.tail.starts_with("까지") && !re!(r"[을를]\s?(?:약\s|최대\s)?$").test(self.gap);
+        if level || other.test(self.gap) {
+            return false;
+        }
+        if let (true, Cue::Change(Some(up)) | Cue::Compare(Some(up))) = (near, cue) {
+            return !up;
+        }
+        const FALL: &str = "(?:낮|줄[이인어었여였]|감소|떨어|예방|막[아았는은]|적게|덜)";
+        let before = re!(format!(
+            r"{FALL}[가-힣]*\s?(?:효과|효능|폭|정도|비율|율|률)[은는이가도]?\s?(?:약|최대|평균|무려)?\s?$"
+        ));
+        let after = re!(format!(
+            r"^(?:의|나|이나)?(?:\s?(?:가량|정도|쯤|가까이|이상|넘게))?\s(?:(?!커|높|뛰|늘)[가-힣]+(?<![은는이가에서로도고])\s){{0,3}}{FALL}"
+        ));
+        before.test(self.gap) || after.test(self.tail)
     }
 
     /// A share, or a change in percent: (new - old) ÷ old.

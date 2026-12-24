@@ -274,12 +274,7 @@ fn check_content(
     let scope = SpeechScope::read(text);
     require_assertion(text, &scope, status)?;
     let claim = if status == ContentStatus::Contradicted {
-        let Some(claim) = single_assertion(original, text, &scope) else {
-            return WordRule.refuse(
-                "화자가 직접 단정한 하나의 사실 진술만 대조하세요. 부인·질문·약속이거나 범위가 모호하면 발언 내용 미확인으로 남겨 주세요.",
-            );
-        };
-        Some(claim)
+        Some(single_assertion(original, text, &scope).or_else(refuse_claim)?)
     } else {
         None
     };
@@ -291,6 +286,19 @@ fn check_content(
     Ok(match claim {
         Some(claim) => Content::Contradicted { reason, source_ids, claim },
         None => Content::Supported { reason, source_ids },
+    })
+}
+
+/// Refuse a speech that holds no single statement of fact, and name the words that stand in the way.
+fn refuse_claim<T>(words: Option<String>) -> Result<T, Refusal> {
+    WordRule.refuse(match words {
+        Some(words) => format!(
+            "화자가 직접 단정한 하나의 사실 진술만 대조하세요. 이 문장은 ‘{words}’ 때문에 그렇게 볼 수 없습니다. 발언 내용 미확인으로 남겨 주세요."
+        )
+        .into(),
+        None => Cow::from(
+            "화자가 직접 단정한 하나의 사실 진술만 대조하세요. 부인·질문·약속이거나 범위가 모호하면 발언 내용 미확인으로 남겨 주세요.",
+        ),
     })
 }
 

@@ -257,6 +257,22 @@ test('문서 식별 쿼리는 유지하며 전재·추적 주소·같은 발췌�
     {originUrl: transcript.url}, {excerpt: transcript.excerpt}]) assert.throws(() => check({...audit, ...changed}));
 });
 
+test('보관소에 저장된 사본은 원래 페이지와 같은 자료로 보고, 다른 페이지의 사본은 별도 자료로 본다', () => {
+  const said = {...source, url: 'https://dasom.example/brief/9', excerpt: '의원: 예산이 늘었다.'};
+  const check = url => {
+    const refs = [said, {...source, id: 'audit', url, excerpt: '결산표 · 예산 2억에서 3억으로 증가'}];
+    const [row] = prepare('의원은 “예산이 늘었다”고 밝혔다.', refs).rows;
+    return decide(row, {...decision, status: 'attribution', contentStatus: 'supported', contentSourceIds: ['audit'],
+      contentChecked: true, contentReason: '해당 기간의 결산표와 대조했다.'}, refs).contentStatus;
+  };
+  for (const archive of ['https://web.archive.org/web/20261202/', 'https://web.archive.org/web/20261202093000id_/', 'https://archive.ph/',
+    'https://archive.today/2026.12.02-093000/']) {
+    assert.throws(() => check(archive + said.url), /독립|같은|별도/, archive);
+    assert.equal(check(archive + 'https://dasom.example/audit/3'), 'supported', archive);
+  }
+  assert.equal(check('https://archive.ph/AbC12'), 'supported');
+});
+
 test('같은 화자의 발언만 옮긴 전재는 독립 자료가 따로 있어도 내용 근거로 포함할 수 없다', () => {
   const words = '지난해 사업 참여자는 50명이었다';
   const article = '위원장은 “' + words + '”고 말했다.';

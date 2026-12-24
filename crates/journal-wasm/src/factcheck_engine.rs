@@ -10,6 +10,7 @@ use journal_review::reading::read;
 use journal_review::receipt::{SOURCES_CHANGED, SavedReceipt, decide};
 use journal_review::report::{Row, marked_sources, prepare};
 use journal_review::source::{Catalog, Source, SourceInput, same_source_document, validate_pdf_binding};
+use journal_review::study::keep_measured_rules;
 use journal_source::digest::sha256_text;
 use serde_json::{Value, json};
 
@@ -64,6 +65,11 @@ pub fn call(name: &str, args: Args) -> Answer {
         "unsupportedNumbers" => value(number_check(&args)?.unsupported),
         "numberCheck" => value(number_check(&args)?),
         "digestValue" => Ok(digest_value(args.value(0)).into()),
+        // The answers of `prepare` and `decide` rest on it, for as long as the page is open.
+        "keepMeasuredRules" => {
+            keep_measured_rules();
+            Ok(Value::Null)
+        }
         "sha256Text" => Ok(sha256_text(&args.typed::<String>(0)?).into()),
         _ => Err(Failure::Unported),
     }
