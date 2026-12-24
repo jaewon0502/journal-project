@@ -16,7 +16,7 @@ fn main() -> ExitCode {
     };
     let output = output.unwrap_or_else(|| pdf.with_extension("journal-source.json"));
     let prepared = if builtin {
-        prepare(&pdf, &output, BUILTIN, layout_text)
+        prepare(&pdf, &output, BUILTIN, |data| Ok((layout_text(data)?, Vec::new())))
     } else {
         pdftotext_version().and_then(|version| prepare(&pdf, &output, &version, pdftotext))
     };

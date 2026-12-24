@@ -227,7 +227,7 @@ class FacilitatorPack(unittest.TestCase):
                 self.assertTrue({'revision-series.html', 'revision-series.js', 'revision-series-ui.js',
                                  'revision-series-example.js', 'revision-facts.js',
                                  'revision-facts-view.js', 'revision-evidence-example.js'}.isdisjoint(reviewer.namelist()))
-                self.assertTrue(all(name.endswith(('.js', '.css')) for name in dependencies.local))
+                self.assertTrue(all(name.endswith(('.js', '.css')) for name in dependencies.local - {'third-party-licenses.txt'}))
                 for name in dependencies.local:
                     self.assertEqual(reviewer.read(name), (READER / name).read_bytes())
 

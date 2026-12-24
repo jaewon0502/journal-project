@@ -69,6 +69,7 @@
     byId('row-filter').querySelector('[value=marked]').remove();
     byId('verdict').querySelector('[value=no-claim]').remove();
     byId('article-date-part').hidden = true;
+    byId('licenses').hidden = true;
   }
   let hasCommittedArticle = false;
   // Text from a Mac file can hold a Hangul syllable as loose letters. It looks the same, but no

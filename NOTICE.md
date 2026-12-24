@@ -10,6 +10,8 @@ AI 생성 실험 답변·AI 평가와 기계적으로 조립한 문장은 각 �
 
 `docs/reader/journal-core.js`와 `crates/`의 명령줄 프로그램에는 외부 Rust 패키지의 코드가 들어갑니다. 아래는 `Cargo.lock`의 버전과 각 패키지가 적어 둔 라이선스 표기(`cargo metadata --offline`의 `license`)입니다. 순서나 구분 기호만 다른 표기는 묶었습니다. 빌드할 때만 쓰는 패키지와 Rust 표준 라이브러리는 뺐습니다. `Cargo.lock`이 바뀌면 이 목록도 고쳐야 합니다.
 
+`journal-core.js`에 들어가는 패키지와 Rust 표준 라이브러리의 라이선스 전문은 [docs/reader/third-party-licenses.txt](docs/reader/third-party-licenses.txt)에 있습니다. `cargo xtask core`가 두 파일을 함께 만듭니다. `journal-core.js`를 다른 곳에 옮기거나 나눠 줄 때는 이 파일도 같이 넣으세요. 저장소의 배부용 ZIP에는 자동으로 들어갑니다. 이 전문은 외부 코드에만 적용되며 저장소 전체의 라이선스가 아닙니다.
+
 `docs/reader/journal-core.js`에 들어가는 패키지 48개:
 
 - MIT OR Apache-2.0: block-buffer 0.12.3, cfg-if 1.0.5, const-oid 0.10.3, crypto-common 0.2.2, digest 0.11.3, equivalent 1.0.3, form_urlencoded 1.2.3, hashbrown 0.17.2, hybrid-array 0.4.16, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.15.0, itoa 1.0.19, percent-encoding 2.3.2, regress 0.12.0, serde 1.0.230, serde_core 1.0.230, serde_json 1.0.157, sha2 0.11.3, smallvec 1.16.7, stable_deref_trait 1.2.1, typenum 1.20.1, url 2.5.9, utf8_iter 1.1.0, utf_types 1.0.0, wasm-bindgen 0.2.130, wasm-bindgen-shared 0.2.130

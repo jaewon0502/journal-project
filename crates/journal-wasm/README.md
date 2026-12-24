@@ -9,7 +9,9 @@ is described below.
   parity check (`examples/parity/`) uses the same dispatch.
 - `core.js` is the page side: start, calls, special values, Korean notices.
 - `cargo xtask core` builds `docs/reader/journal-core.js`, one classic script with the
-  WebAssembly inside. Commit it. `cargo xtask core --check` fails when it is out of date.
+  WebAssembly inside, and `docs/reader/third-party-licenses.txt`, the licences of the packages
+  and of the standard library in it. Commit both. `cargo xtask core --check` fails when one of
+  them is out of date.
 
 ## Add a module
 

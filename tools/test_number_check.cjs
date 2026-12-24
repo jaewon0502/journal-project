@@ -30,6 +30,15 @@ test('위치는 이모지와 전각 숫자가 있어도 화면의 글자 위치�
   for (const note of found) assert.equal(sentence.slice(note.start, note.end), note.text);
 });
 
+test('작은 숫자로 적은 각주 번호와 지수는 수치에 붙이지 않는다', () => {
+  const page = '상담원은 310¹⁾명이고 버스는 7³대다. 고용률은 61.4²%, 터는 10³㎡다. 옛 버스는 73대다.';
+  const marked = page.replace(' 옛 버스는 73대다.', '');
+  for (const right of ['상담원은 310명이다.', '버스는 7대다.', '고용률은 61.4%다.']) assert.deepEqual(notes(right, marked), [], right);
+  assert.deepEqual(['상담원은 3101명이다.', '버스는 73대다.', '고용률은 61.42%다.', '터는 103㎡다.'].map(wrong => notes(wrong, marked)),
+    [['3101명 missing'], ['73대 missing'], ['61.42% missing'], ['103㎡ missing']]);
+  assert.deepEqual(notes('버스는 73대다.', page), []);
+});
+
 test('단위·표기·반올림이 달라도 같은 값이면 찾은 것으로 본다', () => {
   assert.deepEqual(notes('예산은 38억 원이다.', '(단위: 백만원)\n예산 3,800'), []);
   assert.deepEqual(notes('804만 5천여 명이 탔다.', '승객 8,045,120명'), []);

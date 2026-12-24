@@ -382,6 +382,7 @@ test('인쇄하면 요약이 먼저 나온다', t => {
 test('시간을 재는 측정 화면에는 요약도 날짜 칸도 없고, 결과는 전과 같다', async t => {
   const frame = study(t, article, sources), field = open(t, '?field=1');
   assert.ok(field.el('article-date').closest('[hidden]'));
+  assert.deepEqual([open(t), frame, field].map(p => p.el('licenses').hidden), [false, true, true]);
   await load(field, work(article, sources));
   for (const p of [frame, field]) {
     assert.ok(p.el('article-date').closest('[hidden]'));

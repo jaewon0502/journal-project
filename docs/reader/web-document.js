@@ -6,6 +6,12 @@
   // Letters without spaces. On saved pages of 45 Korean publishers the shortest complete article had
   // 357; a page cut by a paywall, a one-line bulletin and a photo caption had 95 to 188.
   const SHORT_BODY = 300;
+  // The timed studies keep the reading that they were measured with.
+  const MEASURED = /[?&](?:field|study)=1(?:&|$)/u.test(root.location?.search ?? '');
+  const UNSEEN = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!|;|$)/iu;
+  // How a box opens that corrects the story. Elsewhere the same letters are part of 재정정책, 행정정보 or
+  // 수정구, and 수정 before a date is the time of the last change.
+  const CORRECTION = /^[\s\p{P}\p{S}]*(?:바로\s?잡습니다|[정수]정합니다|알려\s?드립니다|정정(?:\s?및\s?반론)?\s?보도문|(?:바로\s?잡음|고침|정정(?:\s?보도)?)(?![ \t]*[\p{L}\d])|수정\s*[:：\]〉>】)](?!\s*\d{4}[-./]))/u;
   const AMBIGUOUS = '웹문서에서 단일 기사 본문을 구별하지 못했습니다. 원문에서 확인할 대목을 붙여넣으세요.';
 
   const normalize = value => value.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase();
@@ -220,6 +226,55 @@
     return area;
   }
 
+  function isCorrection(box) {
+    const texts = document.createTreeWalker(box, 4);
+    let text = '';
+    // A heading 정정 runs into the next paragraph without a break.
+    while (texts.nextNode()) text += texts.currentNode.data + '\n';
+    return CORRECTION.test(text);
+  }
+
+  // Put back the speaker of a quotation and the boxes that correct the story. Count the other boxes
+  // in the body and corrections beside it, so that none is left out without a word.
+  function returnBoxes(body, waiting) {
+    const around = body.parentElement?.closest('article, main, [role="main"]') || body;
+    const corrections = [];
+    let asides = 0;
+    for (const [place, box] of waiting) {
+      if (!weight(box) || !around.contains(place)) continue;
+      const inside = body.contains(place), corrects = [box, ...box.querySelectorAll('aside, footer')].some(isCorrection);
+      if (inside && (corrects || box.matches('footer') && place.parentElement.closest('blockquote'))) {
+        place.replaceWith(box);
+        if (corrects) corrections.push(box);
+      } else if (corrects || inside && box.matches('aside')) asides++;
+    }
+    return {asides, corrections};
+  }
+
+  // Leave out what the page does not show, and keep notes and struck words apart from the figures beside them.
+  function separateMarks(body) {
+    let unseen = 0, struck = 0;
+    for (const el of body.querySelectorAll('[style]')) {
+      if (!UNSEEN.test(el.getAttribute('style')) || !body.contains(el) || !weight(el)) continue;
+      el.remove();
+      unseen++;
+    }
+    for (const el of body.querySelectorAll('del, s, strike')) {
+      if (!weight(el)) continue;
+      el.prepend(' ');
+      el.append(' ');
+      struck++;
+    }
+    for (const el of body.querySelectorAll('sup, sub')) {
+      const small = el.matches('sup') ? '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾' : '₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎';
+      // Small print keeps its figures: 1,300 with (2024년) below it, or a change of 3.2%. Notes and
+      // exponents are short whole numbers.
+      if (!/\p{L}|[%％]|\d[.]\d|\d,\d{3}|\d{4}/u.test(el.textContent)) el.textContent = el.textContent.replace(/[\d+\-−=()]/gu, c => small['0123456789+-−=()'.indexOf(c)]);
+      else if (/^\s*[+\-−]?\d/u.test(el.textContent)) el.prepend(' ');
+    }
+    return {unseen, struck};
+  }
+
   function parse(raw) {
     const template = document.createElement('template');
     // Browsers read noscript content here as tags, so the unclosed iframe of a tracking snippet
@@ -238,10 +293,17 @@
     const title = unique(metadata('meta[property="og:title" i]', 'content')) ||
       unique(top.filter(el => el.matches('title')).map(el => el.textContent.trim()));
 
-    const schema = articleSchema(fragment, url);
+    const schema = articleSchema(fragment, url), waiting = [];
     for (const el of fragment.querySelectorAll('#comments, script, style, noscript, template, iframe, object, embed, svg, math, nav, aside, footer, form, button, select, textarea, [hidden], [aria-hidden="true" i]')) {
       // ASP.NET pages put the whole page in one form.
-      if (!el.matches('form') || !el.querySelector(MARK)) el.remove();
+      if (el.matches('form') && el.querySelector(MARK)) continue;
+      // These may belong to the story, but have no part in the search for its body.
+      if (!MEASURED && el.matches('aside, footer') && !el.matches('#comments, [hidden], [aria-hidden="true" i]')) {
+        if (el.parentElement?.closest('aside, footer')) continue;
+        const place = document.createComment('');
+        el.replaceWith(place);
+        waiting.push([place, el]);
+      } else el.remove();
     }
     const marked = markedBody(fragment, title);
     const body = marked || articleBody(fragment, title);
@@ -254,6 +316,7 @@
       // Removed articles that outweigh the rest may have been parts of this story.
       partial = weight(body) * 2 < whole;
     }
+    const {asides, corrections} = returnBoxes(body, waiting);
     const linkBoxes = dropLinkBoxes(body, title);
     function dateField(property, item) {
       const tags = metadata('meta[property="article:' + property + '" i],meta[itemprop~="' + item + '"]', 'content');
@@ -282,6 +345,7 @@
     const unmatched = known.length > 0 && shown.some(days => !days.some(day => known.includes(day)));
     const tables = body.querySelectorAll('table').length;
     for (const table of body.querySelectorAll('table')) table.remove();
+    const {unseen, struck} = MEASURED ? {unseen:0, struck:0} : separateMarks(body);
     const lines = [];
     let pending = '';
     const flush = () => {
@@ -293,7 +357,7 @@
       for (const child of element.childNodes) {
         if (child.nodeType === 3) { pending += child.data; continue; }
         if (child.nodeType !== 1) continue;
-        const block = child.matches('p, div, section, header, h1, h2, h3, h4, h5, h6, blockquote, li, ul, ol, br, figure, figcaption, pre, dl, dt, dd');
+        const block = child.matches('p, div, section, header, footer, aside, h1, h2, h3, h4, h5, h6, blockquote, li, ul, ol, br, figure, figcaption, pre, dl, dt, dd');
         if (block) flush();
         read(child);
         if (block) flush();
@@ -304,7 +368,9 @@
     if (!lines.length) throw Error('웹문서에서 검색할 본문 단락을 찾지 못했습니다. 원문을 직접 확인하세요.');
     const text = lines.join('\n');
     return {text, document:null, web:{title, url, published:published.value, modified:modified.value,
-      dateUncertain:published.uncertain || modified.uncertain || unmatched, urlUncertain:addresses.length > 0 && !url, tables, linkBoxes,
+      dateUncertain:published.uncertain || modified.uncertain || unmatched, urlUncertain:addresses.length > 0 && !url, tables, linkBoxes, asides,
+      // A box of links or a hidden one has been taken out again.
+      corrections:corrections.filter(box => body.contains(box)).length, unseen, struck,
       short:partial || text.replace(/\s+/gu, '').length < SHORT_BODY}};
   }
 

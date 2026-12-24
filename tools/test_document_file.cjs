@@ -16,12 +16,12 @@ const pages = [' 2021년 9월 고용동향(요약)\n ○ 청년층(15~29세) 실
 const searchFile = JSON.stringify({format:'journal-pdf-text-v1', pdfName:'고용동향.pdf',
   pdfSha256:createHash('sha256').update(pdfBytes).digest('hex'), pages});
 
-function editor(t, digest = (name, data) => webcrypto.subtle.digest(name, new Uint8Array(data))) {
+function editor(t, digest = (name, data) => webcrypto.subtle.digest(name, new Uint8Array(data)), suffix = '') {
   const errors = [], revoked = [], created = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', err => errors.push(err.message));
   const dom = new JSDOM(readFileSync(path.join(readerDir, 'factcheck.html'), 'utf8'), {
-    runScripts:'outside-only', url:'https://journal.example/factcheck.html', virtualConsole
+    runScripts:'outside-only', url:'https://journal.example/factcheck.html' + suffix, virtualConsole
   });
   const w = dom.window, doc = w.document;
   w.TextEncoder = TextEncoder;
@@ -630,6 +630,16 @@ test('검색 파일에 적힌 추출 도구를 알리고 기록이 없는 이전
     /추출 도구는 journal-pdf 0\.1\.0입니다/);
 });
 
+test('검색 파일에 적힌 주의할 점을 알리고, 주의만 달라져도 다시 읽는다', async t => {
+  const p = editor(t), made = JSON.parse(searchFile);
+  const note = '2쪽 ‘73대’에는 각주 번호가 섞였을 수 있습니다. 원본 PDF와 대조하세요.';
+  await p.upload('document-file', '검색.json', searchFile, /후보가 있는 쪽을 열 수 있습니다\.$/);
+  await p.upload('document-file', '검색.json', JSON.stringify({...made, notes:[]}), /이미 불러온 본문/);
+  await p.upload('document-file', '검색.json', JSON.stringify({...made, notes:[note + '\u202E']}), /열 수 있습니다\. 2쪽 ‘73대’에는 각주 번호가 섞였을 수 있습니다\. 원본 PDF와 대조하세요\.$/);
+  for (const notes of [note, [''], ['두\n줄'], [3]])
+    await p.upload('document-file', '검색.json', JSON.stringify({...made, notes}), /PDF 검색 파일 형식을 확인하세요/);
+});
+
 const clause = '제7조(이용 시간) ① 자료실은 오전 9시부터 오후 6시까지 연다.';
 const statement = '이용자 모임은 자료실을 밤 9시까지 열어야 한다고 밝혔다.';
 function documentFile(changes = {}, source = {}) {
@@ -804,6 +814,64 @@ test('본문에 섞인 다른 글 링크는 빼고 몇 개를 뺐는지 알린�
   // An unclosed link around the story is not a box.
   assert.equal(parse(newsPage(h => h + '<div itemprop="articleBody"><a href="/6">' + longBody + '</a></div>')).web.linkBoxes, 0);
   await p.upload('document-file', '기사.html', page(boxes), /다른 글 링크 묶음 3개는 뺐습니다/);
+});
+
+const markedPage = newsPage(h => '<main><article>' + h + '<div class="entry-content">' + longBody +
+  '<p>버스는 7<sup>3</sup>대, 상담원은 310<sup><a href="#n1">1)</a></sup>명이다. 터는 10<sup>3</sup>㎡이고 CO<sub>2</sub>를 줄인다.</p>' +
+  '<p>주민은 <s>45명</s>54명이다. 대출은 1,300<sub>2025년 기준</sub>권이다.</p>' +
+  '<blockquote><p>“자료를 감췄다.”</p><footer>— <cite>이도윤 의장</cite></footer></blockquote>' +
+  '<aside><p>바로잡습니다. 예산은 30억 원이 아니라 13억 원입니다.</p></aside><aside><p>자료실 소식지 구독</p></aside><aside><img alt=""></aside>' +
+  '<p style="display: none">인구는 900명이다.</p><p>끝<span style="color:red;visibility:hidden!important">숨은 말</span>말</p><div style="display:none"></div>' +
+  '</div><aside>정정: 표결은 9표입니다.</aside></article><aside>많이 본 기사</aside></main><footer>가상일보</footer>');
+
+test('웹문서의 각주·지운 글·정정 상자·보이지 않는 글을 본문 수치와 섞지 않고 알린다', async t => {
+  const p = editor(t);
+  await p.upload('document-file', '기사.html', markedPage, new RegExp('수정 확인 필요 · 정정 안내로 보이는 상자 1개는 본문에 넣었습니다\\. · 본문에 딸린 상자 2개는 뺐습니다\\. 정정 안내인지 원문에서 확인하세요\\. · ' +
+    '화면에 보이지 않는 글 2곳은 뺐습니다\\. · 취소선이 그어진 글 1곳이 본문에 남아 있습니다\\. 고치기 전 내용인지 원문에서 확인하세요\\.$'));
+  assert.deepEqual(p.el('document-text').value.split('\n').slice(12), [
+    '버스는 7³대, 상담원은 310¹⁾명이다. 터는 10³㎡이고 CO₂를 줄인다.', '주민은 45명 54명이다. 대출은 1,300 2025년 기준권이다.',
+    '“자료를 감췄다.”', '— 이도윤 의장', '바로잡습니다. 예산은 30억 원이 아니라 13억 원입니다.', '끝말']);
+  // Marks do not move the choice of the body, and a page without them has nothing to report.
+  const {parse} = p.w.JournalWebDocument, plain = parse(newsPage(h => '<main><article>' + h + '<div class="entry-content">' + longBody + '</div></article></main>'));
+  assert.equal(parse(markedPage).text.split('\n').slice(0, 12).join('\n'), plain.text);
+  assert.deepEqual([plain.web.asides, plain.web.corrections, plain.web.unseen, plain.web.struck], [0, 0, 0, 0]);
+});
+
+test('정정 상자는 여는 말로 가려 본문에 넣고, 본문 밖의 정정은 뺐다고 알린다', async t => {
+  const p = editor(t), {parse} = p.w.JournalWebDocument;
+  const read = (inside, beside = '') => {
+    const {text, web} = parse(newsPage(h => '<main><article>' + h + '<div class="entry-content">' + longBody + inside + '</div>' + beside + '</article></main><footer>정정: 다른 기사</footer>'));
+    return [web.corrections, web.asides, text.split('\n').slice(12).join('|')];
+  };
+  for (const box of ['바로잡습니다. 예산은 13억 원입니다.', '[정정] 예산은 13억 원입니다.', '<b>정정</b><p>예산은 13억 원입니다.</p>', '정정 및 반론보도문', '수정합니다. 예산은 13억 원입니다.',
+    '※ 수정: 예산은 13억 원입니다.', '[고침] 예산은 13억 원입니다.', '알려드립니다. 예산은 13억 원입니다.']) {
+    const [inside, removed, text] = read('<aside>' + box + '</aside>');
+    assert.deepEqual([inside, removed, text.replace('정정|', '정정')], [1, 0, box.replace(/<[^>]*>/gu, '')]);
+    for (const tag of ['aside', 'footer']) assert.deepEqual(read('', '<' + tag + '>' + box + '</' + tag + '>'), [0, 1, ''], tag + box);
+  }
+  for (const box of ['<h4>용어 설명</h4><p>확장 재정정책은 지출을 늘리는 정책이다. 다른 시의 지출은 900억 원이었다.</p>', '행정정보 공개', '행정정책부', '국정정상화 촉구 집회 2만 명',
+    '예산 수정안 통과… 찬성 151표', '수정안 통과', '성남 수정구 화재', '등록 2024-12-25 10:01 수정 2024-12-25 11:20', '<em>수정</em> 2024.12.25 11:20', '수정: 2024.12.25 11:20',
+    '무단 전재·수정·재배포 금지', '댓글은 등록 뒤 수정할 수 없습니다', '“기강 바로잡겠다” 장관 취임', '정정보도 기사를 배치하세요']) {
+    assert.deepEqual(read('<aside>' + box + '</aside>'), [0, 1, ''], box);
+    for (const tag of ['aside', 'footer']) assert.deepEqual(read('', '<' + tag + '>' + box + '</' + tag + '>'), [0, 0, ''], tag + box);
+  }
+  // A box in the footer of the article is part of that footer. Other footers in the body are no news.
+  assert.deepEqual(read('<footer>© 가상일보</footer>', '<footer>기자 소개<aside>바로잡습니다. 예산은 13억 원입니다.</aside></footer>'), [0, 1, '']);
+});
+
+test('작은 글씨로 적은 비율·소수·천 단위 수치는 그대로 읽는다', async t => {
+  const {parse} = editor(t).w.JournalWebDocument;
+  for (const [marked, text] of [['늘었다<sup>(+3.2%)</sup>.', '늘었다(+3.2%).'], ['61.4%<sub>3%</sub>', '61.4% 3%'], ['가격은 <sup>1,234</sup>원', '가격은 1,234원'], ['310<sup>2024.12.25</sup>', '310 2024.12.25'],
+    ['310<sup>-0.5</sup>', '310 -0.5'], ['1,300억 원<sub>(2024)</sub>', '1,300억 원(2024)'], ['310<sup>1,2</sup>명', '310¹,²명'], ['10<sup>-6</sup>', '10⁻⁶'], ['310<sup>[3]</sup>명', '310[³]명']])
+    assert.equal(parse(newsPage(h => '<main><article>' + h + '<div class="entry-content">' + longBody + '<p>' + marked + '</p></div></article></main>')).text.split('\n')[12], text);
+});
+
+test('측정 중인 화면은 웹문서를 처음 잴 때와 같은 방식으로 읽는다', async t => {
+  const p = editor(t, undefined, '?field=1');
+  await p.upload('document-file', '기사.html', markedPage, /수정 확인 필요$/);
+  assert.deepEqual(p.el('document-text').value.split('\n').slice(12), [
+    '버스는 73대, 상담원은 3101)명이다. 터는 103㎡이고 CO2를 줄인다.', '주민은 45명54명이다. 대출은 1,3002025년 기준권이다.',
+    '“자료를 감췄다.”', '인구는 900명이다.', '끝숨은 말말']);
 });
 
 test('본문이 기사로 보기에 짧으면 유료 기사이거나 잘린 페이지일 수 있다고 알린다', async t => {
