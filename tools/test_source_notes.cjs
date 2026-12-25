@@ -20,10 +20,14 @@ test('같은 주소의 새 판본만 알리고, 다른 문서일 수 있으면 �
   for (const [one, other] of [
     ['2026년 3월 2일 발표', '2026. 9. 15. 정정'], ['게시 2026-03-02', '게시 2026-03-02 · 수정 2026-09-15'], ['2026-04-10 확정', '2026-05-10 정정'],
     ['게시 2026-03-02 · 수정 2026-03-04', '수정 2026-09-15'], ['2026.3.2(월) 보도자료', '2026/09/15 최종본'], ['2026-03-02 공고', '2026-09-15 수정 공고'],
+    ['2026-03-02 임시', '2026-09-15 확정'], ['2026-03-02 임시본', '2026-09-15 확정본'], ['2026-03-02 제출본', '2026-09-15 수정안'],
+    ['2026-03-02 속보치', '2026-09-15 확정치'], ['2026-03-02(초안)', '2026-09-15 최종안'], ['2026-03-02 원안', '2026-09-15 수정안'],
   ]) assert.equal(pair(one, other), other, other);
   for (const [one, other] of [
     ['잠정치', '확정치'], ['2026-03-02', '확정본'], ['2026년 3월', '2026년 9월 정정'], ['2026-03-02', '2026-03-02 정정'],
     ['2026-02-30', '2026-09-15 정정'], ['2026-03-02 확인', '2026-09-15 정정'], ['2025-06-04 시행', '2027-03-01 시행'], ['2026-03-02', '2026-09-15 수정 예정'],
+    // The day of the figures, or a word that the page does not know.
+    ...['기준', '현재', '집계', '마감', '시점', '말', '까지', '24시', '임시회', '제출', '원안 가결', '가판'].flatMap(word => ['', ' '].map(space => ['2026-10-31' + space + word, '2026-11-30 확정'])),
     // Each of these can be another document at the address of a list.
     ['2026-03-02', '2026-09-15'], ['2026-11-05 발표', '2026-12-03 발표'], ['2026-04-10 확정', '2026-05-10 확정'], ['게시 2026-03-02', '게시 2026-09-15 · 수정 2026-09-16'], ['2026-01-31 기준', '2026-06-30 기준'],
   ]) assert.equal(pair(one, other), null, one + ' / ' + other);
@@ -85,6 +89,14 @@ test('최초 원문이 같거나 글이 거의 같은 자료만 옮긴 자료로
   // Two reports of one series have the same words and other figures.
   assert.deepEqual(of([press('a', {excerpt:release}), press('b', {excerpt:release.replace('1,200', '1,900').replace('12%', '9%')})]), []);
   assert.deepEqual(of([press('a', {excerpt:'참가자 50명.'}), press('b', {excerpt:'참가자 50명.'})]), []);
+  // Two decisions in one set wording. Their names differ only in a figure or a date.
+  const decided = (...titles) => of(titles.map((title, i) => press('ab'[i], {title, excerpt:'위원회는 다음 회의까지 기준 요금을 현 수준(1,250원)에서 유지하여 운용하기로 하였다.'})));
+  for (const titles of [['10월 요금 결정문', '11월 요금 결정문'], ['요금 결정문(2026.10.23)', '요금 결정문(2026.11.27)'], ['요금 결정문 2026-10-23', '요금 결정문 2026-11-27'],
+    ['요금 결정문(10.23)', '요금 결정문(11.27)'], ['제3차 요금위원회 회의록', '제4차 요금위원회 회의록'], ['요금 결정문(2026.10.23.(금))', '요금 결정문(2026.11.26.(목))'],
+    ['2026년 10월 23일 요금 결정문', '요금 결정문 (2026. 11. 27.)'], ['제12호 고시', '제13호 고시']]) assert.deepEqual(decided(...titles), [], titles.join());
+  // Two papers with one text, whatever their names or headlines hold, and one document named twice.
+  for (const titles of [['가람일보 12월 3일 자', '나루신문 12월 4일 자'], ['요금 5년 뒤 다시 정한다', '요금위, 2031년에 요금 재논의'], ['“10년 숙원 풀렸다” 요금 동결', '요금 동결, 2027년 상반기까지'],
+    ['10월 요금 결정문', '요금 결정, 10월에도 유지'], ['요금 결정문', '요금 결정문'], ['요금 결정문(2026.10.23)', '요금 결정문 2026년 10월 23일']]) assert.deepEqual(decided(...titles), [['text', 'ab', false]], titles.join());
   assert.deepEqual(of([press('a', {excerpt:release}), press('b', {excerpt:'가람시 도서관을 찾은 사람은 지난달 3만 1,200명이다. 1년 전에는 2만 7,860명이었다.'})]), []);
 });
 
@@ -149,6 +161,24 @@ test('바뀐 어미와 같은 수를 달리 적은 발췌에는 말하지 않고
     '접수는 2026-09-08에 되었다.', '주차장 7대를 늘렸다.', '수익률은 -3.2%다.', '2025년 면적은 3,500만 제곱미터다.', '보행로를 새로 만드는 일은 두 단계다.']) assert.deepEqual(notes.changedLines(excerpt, minutes, taken), [], excerpt);
   for (const excerpt of ['1단계 구간은 680m이고 올해 안에 끝난다.', '2단계는 예산이 아직 있다.', '공사비는 19억 원이 든다.', '공사비는 14억 9천만 원이 든다.', '관내 1,200명을 대상으로 했다.', '적당하다는 답이 51%로 더 적었다.', '주차장 73대를 늘렸다.', '지난달 이용자는 줄었습니다.', '피해가 회복됐지만 공사는 끝났다.'])
     assert.equal(notes.changedLines(excerpt, minutes, true).length, 1, excerpt);
+});
+
+test('마지막 낱말이 반대말로 바뀐 줄은 다음 줄에 그 낱말이 있어도 알린다', () => {
+  const pages = [
+    ['□ 소비자물가지수는 전년동월대비 2.4% 상승', '□ 생활물가지수는 전년동월대비 1.1% 하락', '상승', '하락'],
+    ['수출은 610억 달러로 한 해 전보다 8.4% 증가', '수입은 513억 달러로 한 해 전보다 1.2% 감소', '증가', '감소'],
+    ['영업이익은 121억 원으로 한 해 전보다 늘었다.', '순이익은 92억 원으로 한 해 전보다 줄었다.', '늘었다', '줄었다'],
+    ['○의장 서가람 도로 조례안은 원안대로 가결되었음을 선포합니다.', '○의장 서가람 다음 주차 조례안은 부결되었음을 선포합니다.', '가결', '부결'],
+  ];
+  for (const [first, second, word, opposite] of pages) for (const taken of [true, false]) for (const from of [first, first + '\n' + second, second + '\n' + first]) {
+    const wrong = first.replace(word, opposite);
+    assert.deepEqual(notes.changedLines(wrong, from, taken).map(({closest}) => closest), [first], wrong);
+    assert.deepEqual(notes.changedLines(first, from, taken), []);
+  }
+  // Another word for the same direction, and a line that takes its subject from the one before.
+  const from = pages.slice(0, 2).flatMap(([first, second]) => [first, second]).join('\n');
+  for (const taken of [true, false]) for (const excerpt of ['소비자물가지수는 전년동월대비 2.4% 오름', '수출은 610억 달러로 한 해 전보다 8.4% 늘었다', '소비자물가지수는 2.4% 상승, 생활물가지수는 1.1% 하락', '지난달 수입은 1.2% 감소'])
+    assert.deepEqual(notes.changedLines(excerpt, from, taken), [], excerpt);
 });
 
 test('아주 긴 줄은 견주지 않아 화면이 멈추지 않는다', () => {

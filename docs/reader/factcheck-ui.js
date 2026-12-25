@@ -76,6 +76,8 @@
     byId('page-version').hidden = true;
   }
   byId('record-keys').hidden = measured;
+  // The page itself tells what is missing. The browser would stop the form before that, with its own bubble.
+  byId('decision-form').noValidate = !measured;
   const pageVersion = byId('version').textContent;
   let hasCommittedArticle = false;
   // Text from a Mac file can hold a Hangul syllable as loose letters. It looks the same, but no
@@ -844,8 +846,10 @@
   }
   function filterSources() {
     const plain = text => joined(text).toLocaleLowerCase(), query = plain(byId('source-search').value.trim());
+    // The notes beside a source are words of the page, and they name other sources.
+    const words = el => [...el.childNodes].filter(part => !part.classList?.contains('edition-note')).map(part => part.textContent).join('');
     for (const el of byId('row-sources').children) {
-      if (el.classList.contains('source')) el.hidden = !plain(el.textContent).includes(query);
+      if (el.classList.contains('source')) el.hidden = !plain(words(el)).includes(query);
     }
   }
   function isOffered(status) {
@@ -931,7 +935,14 @@
     clearRefusal();
     message('review-status', '');
     const status = byId('decision-status'), part = byId(refusedControls[field] || 'verdict');
-    const control = part.matches('input, select, textarea') ? part : part.querySelector('input') || byId('go-add-source');
+    // The first box that the search leaves in sight.
+    const firstBox = () => [...part.querySelectorAll('input[type=checkbox]')].find(box => !box.closest('.source[hidden]'));
+    if (field === 'sourceIds' && !firstBox()) {
+      // The search hides every box that the reason is about.
+      byId('source-search').value = '';
+      filterSources();
+    }
+    const control = part.matches('input, select, textarea') ? part : firstBox() || byId('go-add-source');
     byId('record').parentElement.before(status);
     status.hidden = false;
     message('decision-status', text, true);
@@ -2966,16 +2977,26 @@
       }
     } catch (err) {
       if (measured) return message('review-status', err.message, true);
-      let field = null;
-      try { field = engine.refusedField(row, decision, sources); } catch { /* no field, as for sources that cannot be read */ }
-      showRefusal(err.message, field);
+      // The last tick confirms all the rest, so whatever else is missing comes before it.
+      const rest = {...decision, acknowledged:true};
+      let refused = decision, text = err.message, field = null;
+      try { engine.decide(row, rest, sources); } catch (first) { [refused, text] = [rest, first.message]; }
+      try {
+        field = engine.refusedField(row, refused, sources);
+        // Without the tick for reported words the engine asks for another source, even beside a fit one.
+        if (field === 'reportedFactChecked' && engine.refusedField(row, {...rest, reportedFactChecked:true}, sources) !== 'contentSourceIds')
+          text = '말한 내용을 별도 자료로 확인했으면 ‘말한 내용이 맞는지 …’ 확인란에 표시하세요.';
+      } catch { /* no field, as for sources that cannot be read */ }
+      showRefusal(decision.status ? text : '문장 판단을 고르세요.', field);
     }
   });
   byId('case').addEventListener('keydown', event => {
-    if (measured || event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.isComposing || event.keyCode === 229) return;
-    event.preventDefault();
-    // A key that is held down records one sentence, and the browser asks for a tick that is missing.
-    if (!event.repeat) byId('decision-form').requestSubmit(byId('record'));
+    if (measured || event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+    const records = event.ctrlKey || event.metaKey;
+    // Enter alone in the search box would submit the form before a source is chosen.
+    if (records || event.target.id === 'source-search') event.preventDefault();
+    // A key that is held down records one sentence.
+    if (records && !event.repeat) byId('decision-form').requestSubmit(byId('record'));
   });
   function sourceFormData() {
     return Object.fromEntries(sourceFields.map(k => [k, byId('source-' + k).value]));

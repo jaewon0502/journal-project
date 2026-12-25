@@ -14,7 +14,7 @@
   // 시행 or 공개 행사, it is another day.
   const PRINTED = new RegExp(`^(?:게시 ${DAY}${TIME})?(?: · )?(?:수정 ${DAY}${TIME})?$`, 'u');
   const EDITION = new RegExp(String.raw`^${DAY}\s?[일.]?(?:\s?\([월화수목금토일]\))?\s*(?:$|[·,(\[]?\s*` +
-    String.raw`(?:\s?(?:잠정|확정|최종|정정|수정|개정|발표|공표|공고|고시|게시|공개|배포|보도|발행|판|본)(?:치|본|판|안|일|문|자료)?){1,2}(?=$|\s*[)\](,·])(?!.*예정))`, 'u');
+    String.raw`(?:\s?(?:(?:잠정|확정|최종|정정|수정|개정|발표|공표|공고|고시|게시|공개|배포|보도|발행|판|본)(?:치|본|판|안|일|문|자료)?|임시본?|제출본|속보치|초안|원안)){1,2}(?=$|\s*[)\](,·])(?!.*예정))`, 'u');
 
   // '2026-09-15', or null for a day that no calendar has.
   function dayOf([year, month, day]) {
@@ -128,12 +128,20 @@
     const [short, long] = [plain(a), plain(b)].sort((x, y) => x.length - y.length);
     return short.length >= 30 && (long.includes(short) || figures(short) === figures(long) && alike(short, long) >= 0.9);
   }
+  // Two names that differ only in their figures and dates, as those of the decisions of October and
+  // November do. Such documents repeat a set wording. Two papers have other names.
+  function isSeries(a, b) {
+    const [one, other] = [a, b].map(name => tidy(name.replace(/\([월화수목금토일]\)/gu, ' ')));
+    const rest = name => name.replace(/\d+(?:\.\d+)*[년월일]?|\s/gu, '');
+    return figures(one) !== figures(other) && rest(one) === rest(other);
+  }
   // Groups of the cited sources that repeat one original: {sources, by:'origin' | 'text', original}.
   // Two excerpts of one document are no copies. `original` tells that the original is one of them.
   function copies(cited, sources) {
     const known = sources.map(({originUrl, ...source}) => originUrl && !isFrontPage(originUrl) ? {...source, originUrl} : source);
     const documents = cited.filter((source, i) => !cited.slice(0, i).some(other => sameAddress(other, source)));
-    const linked = (a, b) => engine.sameSourceDocument(known, a, b), sameText = (a, b) => linked(a, b) || isSameText(a.excerpt, b.excerpt);
+    const linked = (a, b) => engine.sameSourceDocument(known, a, b);
+    const sameText = (a, b) => linked(a, b) || !isSeries(a.title || '', b.title || '') && isSameText(a.excerpt, b.excerpt);
     const byText = grouped(documents, sameText).filter(group => grouped(group, linked)[0]?.length !== group.length);
     return [...grouped(documents, linked).map(group => ({sources:group, by:'origin',
       original:group.some(source => group.some(({originUrl}) => originUrl && sameAddress(source, {...source, url:originUrl})))})),
@@ -214,7 +222,8 @@
   const isSlip = (a, b) => a.length === b.length && ([...a].filter((digit, i) => digit !== b[i]).length === 1 || [...a].sort().join() === [...b].sort().join());
   // What was changed in a line beside a passage: null when the passage has all of it, else the words
   // of the passage that were changed. An empty list tells that the line is not clear.
-  function changesIn(line, passage, pairs, taken, isKnown) {
+  // `isTurned` tells of a word whether the line gives its figure the opposite direction.
+  function changesIn(line, passage, pairs, taken, isKnown, isTurned) {
     const places = pairs.map(pair => [line.slice(pair.from, pair.to), passage.slice(pair.start, pair.end)]);
     const near = (list, i) => list.slice(i, i + 3).some(({text}) => /^[않못없안]/u.test(text));
     const denied = pairs.filter((pair, i) => {
@@ -234,9 +243,9 @@
       if (own.length !== other.length || own.some((word, k) => word.isFigure !== other[k].isFigure)) isCopy = false;
       else own.forEach((word, k) => {
         if (isSameWord(word, other[k]) || !word.isFigure && isNear(word.text, other[k].text) && isDenied(word.text) === isDenied(other[k].text)) return;
-        // Another word at the beginning is often the subject that an editor puts in. At the end it
-        // has to be the same form of a word, such as 늘었다 and 줄었다.
-        if (word.isFigure ? !sameUnit(word, other[k]) : !last || !next && word.text.at(-1) !== other[k].text.at(-1)) isCopy = false;
+        // Another word at the beginning is often the subject that an editor puts in. At the end it has
+        // to be the same form of a word, such as 늘었다 and 줄었다, or turn a figure, as 상승 and 하락 do.
+        if (word.isFigure ? !sameUnit(word, other[k]) : !last || !next && word.text.at(-1) !== other[k].text.at(-1) && !isTurned(other[k])) isCopy = false;
         else (word.isFigure ? figures : words).push([word, other[k]]);
       });
       // A figure that the whole document does not have, in the place of another one.
@@ -278,15 +287,24 @@
     for (const line of parts.map(part => part.replace(SPEAKER, '')).filter(part => !has(part)).slice(0, 20)) {
       const words = wordsOf(line), own = pairsOf(plain(line));
       document.list ??= sentences(text).map(sentence => ({sentence, pairs:pairsOf(plain(sentence))}));
-      const best = document.list.map(({pairs}, i) => [common(own, pairs), i]).sort((a, b) => b[0] - a[0]).slice(0, 3);
-      const passages = best.filter(([score]) => score).map(([, i]) => {
-        const passage = document.list.slice(Math.max(0, i - 2), i + 3).flatMap((entry, n) => (entry.words ??= wordsOf(entry.sentence)).map(word => ({...word, sentence:Math.max(0, i - 2) + n})));
-        return (left -= words.length * passage.length) < 0 ? null : {passage, ...aligned(words, passage)};
+      const best = document.list.map(({pairs}, i) => [common(own, pairs), i]).sort((a, b) => b[0] - a[0]).slice(0, 3).filter(([score]) => score);
+      // The words of a sentence with so many others on each side.
+      const around = reach => best.map(([, i]) => {
+        const start = Math.max(0, i - reach);
+        return document.list.slice(start, i + reach + 1).flatMap((entry, n) => (entry.words ??= wordsOf(entry.sentence)).map(word => ({...word, sentence:start + n})));
       });
-      if (!passages.length || passages.includes(null)) continue;
-      const results = passages.map(({passage, pairs}) => pairs.length ? changesIn(words, passage, pairs, taken, isKnown) : []);
+      const beside = around(2);
+      left -= words.length * beside.reduce((sum, passage) => sum + passage.length, 0);
+      if (!best.length || left < 0) continue;
+      const compared = list => list.map(passage => ({passage, ...aligned(words, passage)}));
+      const wide = compared(beside), alone = document.list.length > 1 ? compared(around(0)) : wide;
+      const isTurned = ({sentence}) => engine.numberCheck(line, [document.list[sentence].sentence]).unsupported.some(({reason}) => reason === 'direction');
+      const nearest = list => list.reduce((a, b) => b.total > a.total ? b : a);
+      // The closest sentence alone comes first: 하락 in the next line would explain a 상승 that became 하락.
+      const passages = [nearest(alone), ...wide];
+      const results = passages.map(({passage, pairs}) => pairs.length ? changesIn(words, passage, pairs, taken, isKnown, isTurned) : []);
       if (results.includes(null)) continue;
-      const first = passages.reduce((a, b, i) => b.total > passages[a].total ? i : a, 0), {passage, pairs} = passages[first];
+      const first = results[0].length ? 0 : passages.indexOf(nearest(wide)), {passage, pairs} = passages[first];
       if (!results[first].length) continue;
       const places = [...pairs.map(({start}) => passage[start].sentence), ...results[first].map(({sentence}) => sentence)];
       changed.push({line, closest:document.list.slice(Math.min(...places), Math.max(...places) + 1).map(({sentence}) => sentence).join(' ')});
