@@ -50,6 +50,8 @@ fn run(args: &[&Path]) -> Output {
 
 fn poppler() -> bool {
     let found = Command::new("pdftotext").arg("-v").output().is_ok();
+    // CI sets it, so that a missing Poppler fails there and is no quiet skip.
+    assert!(found || std::env::var("REQUIRE_POPPLER").as_deref() != Ok("1"), "Poppler pdftotext is missing");
     if !found {
         eprintln!("Poppler pdftotext가 없어 PDF 통합 검사를 건너뜁니다.");
     }

@@ -1,5 +1,6 @@
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prepare_pdf_source import prepare
 
 COMMAND = Path(__file__).with_name('prepare_pdf_source.py')
+# CI sets REQUIRE_POPPLER=1, so that a missing Poppler fails there and is no quiet skip.
+POPPLER = shutil.which('pdftotext') or os.environ.get('REQUIRE_POPPLER') == '1'
 
 
 def stream(content):
@@ -62,7 +65,7 @@ def cell(x, y, text, size=14):
 
 
 class PreparePdfSource(unittest.TestCase):
-    @unittest.skipUnless(shutil.which('pdftotext'), 'Poppler pdftotext required for PDF integration')
+    @unittest.skipUnless(POPPLER, 'Poppler pdftotext required for PDF integration')
     def test_cli_page_text_hash_and_no_clobber(self):
         with TemporaryDirectory() as folder:
             pdf = Path(folder, '원본 자료.pdf')
@@ -81,7 +84,7 @@ class PreparePdfSource(unittest.TestCase):
             self.assertEqual(existing.read_bytes(), b'keep me')
             self.assertEqual(set(pdf.parent.iterdir()), {pdf, output, existing})
 
-    @unittest.skipUnless(shutil.which('pdftotext'), 'Poppler pdftotext required for PDF integration')
+    @unittest.skipUnless(POPPLER, 'Poppler pdftotext required for PDF integration')
     def test_raised_digits_stay_apart_from_their_figure(self):
         def read(*pages):
             with TemporaryDirectory() as folder:
@@ -123,7 +126,7 @@ class PreparePdfSource(unittest.TestCase):
         for size, rise in ((8, 0), (8, -3), (14, 0)):
             self.assertEqual(read(figure(700, '7', '3', 'BC', size, rise)), (['73대다'], None), (size, rise))
 
-    @unittest.skipUnless(shutil.which('pdftotext'), 'Poppler pdftotext required for PDF integration')
+    @unittest.skipUnless(POPPLER, 'Poppler pdftotext required for PDF integration')
     def test_no_text_and_malformed_inputs_never_publish(self):
         for data in [make_pdf([None, None]), b'', b'not PDF', b'%PDF-1.4\nbroken\n%%EOF\n',
                      make_pdf(['Recoverable text']).split(b'%%EOF')[0]]:
