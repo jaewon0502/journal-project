@@ -62,6 +62,14 @@ test('an entry with a text counts only where the answer of Rust holds it', () =>
   assert.ok(!compare(pair([], []), [{...entry, says: ' '}]).passes);
 });
 
+test('an entry with a text of the call counts only for calls that hold it', () => {
+  const entry = {item: 5, module: 'factcheck-engine', path: 'result.rows.*', asks: '\ufeff', reason: '보이지 않는 글자'};
+  const pair = text => [[{...row, args: [text], result: {rows: []}}, {result: {rows: ['정부안']}}]];
+  assert.ok(compare(pair('정\ufeff부안'), [entry]).passes);
+  assert.ok(!compare(pair('정부안'), [entry]).passes);
+  assert.match(compare(pair('정부안'), [{...entry, asks: ''}]).stderr, /wrong asks/);
+});
+
 test('an entry with a condition counts only where the other place differs in the same call', () => {
   const answer = (text, status) => ({result: {rows: [{text, status}]}});
   const cut = [{...row, ...answer('가. 나.', 'fact')}, answer('가.', 'pending')], lost = [{...row, ...answer('가.', 'fact')}, answer('가.', 'pending')];

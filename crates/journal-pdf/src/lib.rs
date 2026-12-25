@@ -32,7 +32,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Self::NotPdf => f.write_str("PDF의 시작 또는 끝이 잘못되었습니다. 원본 PDF를 확인하세요."),
-            Self::NoPoppler => f.write_str("Poppler의 pdftotext를 설치한 뒤 다시 실행하세요."),
+            Self::NoPoppler => f.write_str(
+                "Poppler의 pdftotext를 설치한 뒤 다시 실행하거나, Poppler 없이 읽는 --builtin을 붙이세요.",
+            ),
             Self::Unreadable => {
                 f.write_str("PDF를 읽지 못했습니다. 암호 설정이나 파일 손상 여부를 확인하세요.")
             }

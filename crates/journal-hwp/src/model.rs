@@ -93,6 +93,8 @@ pub enum Caution {
     Floating,
     Struck,
     MergedNumber,
+    /// A row of numbers whose name is a paragraph in a merged cell.
+    LongLabel,
     Picture,
     Object,
     WordArt,
@@ -155,6 +157,9 @@ fn sentence(caution: Caution, n: usize, sample: &str) -> String {
         Caution::Struck => format!("취소선이 그어진 글자 {n}자가 본문에 들어 있습니다. “{sample}”"),
         Caution::MergedNumber => format!(
             "[합친 칸]은 여러 칸에 걸친 숫자라는 표시이며 {n}곳에 있습니다. 어느 항목의 값인지 원본에서 확인하세요."
+        ),
+        Caution::LongLabel => format!(
+            "합친 칸의 긴 글은 첫 행에만 적었습니다. 이름이 빠진 숫자 행 {n}개는 바로 위의 긴 글이 그 이름인지 원본에서 확인하세요."
         ),
         Caution::Picture => format!("그림 {n}개는 읽지 않았습니다. 그림 속 글자는 원본에서 확인하세요."),
         Caution::Object => {

@@ -3,6 +3,7 @@
 mod claim;
 mod retold;
 mod scope;
+mod speaker;
 mod stated;
 mod telling;
 
@@ -12,6 +13,7 @@ use journal_source::js::{Caps, nfc, trim, trim_end};
 use journal_source::re;
 pub use retold::{Retelling, retelling};
 pub(crate) use scope::SpeechScope;
+pub use speaker::{OtherSpeaker, other_speakers};
 use std::collections::HashSet;
 pub(crate) use telling::{Telling, asks_for_a_thing, closes_a_judgment};
 

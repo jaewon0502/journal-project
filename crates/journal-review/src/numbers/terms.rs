@@ -200,7 +200,7 @@ const EARLIER: &str = "전년|지난해|작년|전월|지난달|전분기|직전
 const NOW: &str = "올해|금년|당해|변경|개정|조정|이번|현재|당월|이달";
 const LATER: &str = "내년|향후|목표|다음";
 
-fn is_time(name: &str) -> bool {
+pub(super) fn is_time(name: &str) -> bool {
     re!(r"^\d+(?:년|분기|월|일|회|차|기|단계|주차)$|^\d+:\d\d$").test(name)
         || re!(format!("^(?:{EARLIER}|{NOW}|{LATER})")).test(name)
 }

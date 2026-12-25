@@ -780,6 +780,11 @@ impl<'a> Goal<'a> {
         if figures.len() < list.len() {
             return false;
         }
+        // The change on the month and the change on the year make no sum.
+        let bases: Vec<_> = list.iter().filter_map(|term| term.place.base).collect();
+        if bases.windows(2).any(|pair| pair[0] != pair[1]) {
+            return false;
+        }
         // 100 ~ 200명 are two ends.
         let ends = list.windows(2).any(|pair| {
             let gap = pair[0].source == pair[1].source && pair[0].end <= pair[1].start;

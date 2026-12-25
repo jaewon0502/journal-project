@@ -45,11 +45,34 @@ pub fn search<'t>(
     article_context: &str,
     pdf_sha256: Option<&str>,
 ) -> Answer<'t> {
+    answer(document, raw_query, article_context, pdf_sha256, true)
+}
+
+/// The same for a page of a study. Those editors were measured with a search that left a sentence with
+/// two quotations to the ordinary words.
+pub fn search_as_measured<'t>(
+    document: &'t str,
+    raw_query: &str,
+    article_context: &str,
+    pdf_sha256: Option<&str>,
+) -> Answer<'t> {
+    let speech = !transcript::joins_quotations(passage_query(raw_query));
+    answer(document, raw_query, article_context, pdf_sha256, speech)
+}
+
+fn answer<'t>(
+    document: &'t str,
+    raw_query: &str,
+    article_context: &str,
+    pdf_sha256: Option<&str>,
+    reads_speech: bool,
+) -> Answer<'t> {
     let query = passage_query(raw_query);
     let context = trim(article_context);
     let context = if context == trim(raw_query) { trim(query) } else { context };
     let separate = !context.is_empty() && context != trim(query);
-    speech(document, query, separate)
+    let speech = if reads_speech { speech(document, query, separate) } else { None };
+    speech
         .or_else(|| household_scope_rows(document, query, context))
         .or_else(|| wage_basis_rows(document, query, context))
         .unwrap_or_else(|| {

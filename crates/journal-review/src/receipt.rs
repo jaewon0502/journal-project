@@ -1,8 +1,10 @@
 //! Records of verdicts, protected by checksums, and their return to a changed review.
 
 use crate::clock::{Timestamp, is_iso_date};
-use crate::decision::{DecisionInput, RefusalKind, judge, require_independent, require_other_evidence};
-use crate::error::{Error, Result, refuse};
+use crate::decision::{
+    DecisionInput, Refusal, RefusalKind, judge, require_independent, require_other_evidence,
+};
+use crate::error::{Result, refuse};
 use crate::json::{compare, digest};
 use crate::loose::{self, Field};
 use crate::report::{AttributionDraft, Row};
@@ -224,11 +226,22 @@ pub fn decide(row: &Row, decision: &DecisionInput, catalog: &Catalog, now: Times
     if catalog.key() != row.source_key {
         return refuse(SOURCES_CHANGED);
     }
+    let judgment = check(row, decision, catalog)?;
+    Ok(Receipt::new(row, judgment, now.to_string(), catalog, &row.binding))
+}
+
+fn check(row: &Row, decision: &DecisionInput, catalog: &Catalog) -> std::result::Result<Judgment, Refusal> {
     let judgment = judge(&row.text, &row.allowed_statuses, decision, catalog)?;
     if repeats_speech(judgment.content_source_ids(), &judgment.source_ids, catalog) {
-        return RefusalKind::RepeatedSpeech.refuse(REPEATED_SPEECH_NOTE).map_err(Error::from);
+        return RefusalKind::RepeatedSpeech.refuse(REPEATED_SPEECH_NOTE);
     }
-    Ok(Receipt::new(row, judgment, now.to_string(), catalog, &row.binding))
+    Ok(judgment)
+}
+
+/// The field to look at when `decide` refuses the verdict, by its name in the page.
+pub fn refused_field(row: &Row, decision: &DecisionInput, catalog: &Catalog) -> Option<&'static str> {
+    // Only the check after `judge` names no field. It is about the sources of the content.
+    check(row, decision, catalog).err().map(|refusal| refusal.field.unwrap_or("contentSourceIds"))
 }
 
 /// Return a recorded verdict to its row, as a verdict or as a draft.

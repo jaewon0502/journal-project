@@ -380,7 +380,7 @@ fn the_builtin_reader_is_chosen_with_a_flag_and_needs_no_poppler() {
 
     fs::write(&pdf, make_pdf(&[("", &show("F2", 40.0, 700.0, "AB")), ("", "")])).unwrap();
     let default = run(&[&pdf]);
-    assert!(str::from_utf8(&default.stderr).unwrap().contains("Poppler"));
+    assert!(str::from_utf8(&default.stderr).unwrap().contains("--builtin"));
     assert!(run(&["--builtin".as_ref(), &pdf]).status.success());
     let source: Value = serde_json::from_slice(&fs::read(&output).unwrap()).unwrap();
     assert_eq!(source["pages"], json!(["가나\n", ""]));

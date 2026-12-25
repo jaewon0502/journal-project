@@ -25,7 +25,6 @@ function editor(t, digest = (name, data) => webcrypto.subtle.digest(name, new Ui
   });
   const w = dom.window, doc = w.document;
   w.TextEncoder = TextEncoder;
-  w.TextDecoder = TextDecoder;
   w.confirm = () => true;
   Object.defineProperty(w.crypto, 'subtle', {value:{digest}});
   w.URL.createObjectURL = blob => { created.push(blob); return 'blob:local-' + created.length; };
@@ -86,7 +85,14 @@ test('UTF-8 TXT에서 문단을 찾되 일반 텍스트의 쪽 표지를 PDF 연
   assert.match(area.textContent, /92명/);
   assert.equal(area.querySelector('[data-source-physical-page]'), null);
   for (const [name, contents, pattern] of [['빈.txt', ' \n\t', /본문이 있는 UTF-8/], ['다른.json', '{"format":"other"}', /PDF·한글 문서·법령에서 만든 검색 파일인지/],
-    ['원본.pdf', pdfBytes, /PDF·한글 문서·법령에서 만든 검색 파일\(\.json\)/]]) {
+    ['사진.png', pdfBytes, /PDF·한글 문서·법령에서 만든 검색 파일\(\.json\)/],
+    // A file of another kind says what it is and which way works.
+    ['원본.pdf', pdfBytes, /^PDF 파일은 .*python3 tools\/prepare_pdf_source\.py "원본\.pdf".*Poppler가 없으면 cargo run --release -p journal-pdf -- "원본\.pdf" --builtin/],
+    ['보도자료.hwp', Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0]), /^한글 문서는 .*cargo run --release -p journal-hwp -- "원본\.hwp"/],
+    ['회의록.HWPX', 'PK', /^한글 문서는 .*journal-hwp/], ['통계.xlsx', 'PK', /^엑셀·CSV 파일은 .*머리글과 단위/],
+    ['통계.csv', '구분,2024년\n인구,120', /^엑셀·CSV 파일은 /], ['자료.docx', 'PK', /^워드 문서는 /],
+    // The name of a file never gets into a command.
+    ['a$(rm -rf x).pdf', pdfBytes, /^(?!.*rm -rf)PDF 파일은 /]]) {
     await p.upload('document-file', name, contents, pattern);
     assert.equal(p.el('document-text').value, text);
     assert.match(area.textContent, /92명/);
@@ -94,10 +100,43 @@ test('UTF-8 TXT에서 문단을 찾되 일반 텍스트의 쪽 표지를 PDF 연
   const quoted = '원문에 인쇄된 문자 �를 보존한다.';
   await p.upload('document-file', '인용.txt', Buffer.from(quoted), /인용\.txt 본문을 불러왔습니다/);
   assert.equal(p.el('document-text').value, quoted);
-  await p.upload('document-file', 'UTF16.txt', Buffer.from('\uFEFF정상 문자열', 'utf16le'), /UTF-8로 저장/);
-  assert.equal(p.el('document-text').value, quoted);
   await p.upload('document-file', '손상.txt', Uint8Array.from([0xff, 0xfe, 0xfd]), /UTF-8로 저장/);
   assert.equal(p.el('document-text').value, quoted);
+});
+
+// '가격은 3만 원이다. ' in the older Korean encoding, with 똠방각하, which only its Windows form has.
+const korean = Buffer.from('b0a1b0ddc0ba2033b8b820bff8c0ccb4d92e208c63b9e6b0a2c7cf', 'hex');
+test('예전 한글 인코딩과 UTF-16 파일을 엄격히 읽고 어떤 인코딩으로 읽었는지 적는다', async t => {
+  const p = editor(t), text = '가격은 3만 원이다. 똠방각하';
+  const page = head => Buffer.concat([Buffer.from('<!doctype html><html><head>' + head + '<title>x</title></head><body><article><p>'), korean, Buffer.from('</p></article></body></html>')]);
+  const swapped = Buffer.from('\uFEFF' + text, 'utf16le').swap16();
+  for (const [name, contents, encoding] of [
+    ['예전.txt', korean, 'EUC-KR'], ['표지.html', page('<meta charset="euc-kr">'), 'EUC-KR'], ['예전표지.htm', page('<meta http-equiv="Content-Type" content="text/html; charset=ks_c_5601-1987">'), 'EUC-KR'],
+    ['없음.html', page(''), 'EUC-KR'], ['틀림.html', page('<meta charset="utf-8">'), 'EUC-KR'], ['라틴.html', page('<meta charset="iso-8859-1">'), 'EUC-KR'],
+    ['모름.html', page('<meta charset="x-none">'), 'EUC-KR'], ['16.txt', Buffer.from('\uFEFF' + text, 'utf16le'), 'UTF-16LE'], ['16b.txt', swapped, 'UTF-16BE']]) {
+    p.type('document-text', '');
+    await p.upload('document-file', name, contents, new RegExp('UTF-8 파일이 아니어서 ' + encoding + '로 읽었습니다'));
+    assert.equal(p.el('document-text').value.trim(), text, name);
+  }
+  p.type('document-text', '');
+  await p.upload('document-file', '표시.txt', Buffer.from('\uFEFF' + text), /표시\.txt 본문을 불러왔습니다\.$/);
+  assert.equal(p.el('document-text').value, text);
+  // Another language, by the name in the head.
+  const japanese = Buffer.concat([Buffer.from('<html><head><meta charset="shift_jis"></head><body><article><p>'), Buffer.from('93fa967b', 'hex'), Buffer.from('</p></article></body></html>')]);
+  await p.upload('document-file', '일본.html', japanese, /SHIFT_JIS로 읽었습니다/);
+  assert.equal(p.el('document-text').value.trim(), '日本');
+  for (const [name, contents] of [['잘림.txt', korean.subarray(0, 1)], ['무작위.txt', Uint8Array.from([0x93, 0x05, 0xf1, 0x07, 0xc0, 0x80, 0xff, 0x12])], ['잘린16.txt', Uint8Array.from([0xff, 0xfe, 0x00])],
+    ['검색.json', Buffer.concat([Buffer.from('{"format":"'), korean, Buffer.from('"}')])]]) {
+    await p.upload('document-file', name, contents, /UTF-8로 저장/);
+    assert.equal(p.el('document-text').value.trim(), '日本', name);
+    p.el('document-file-status').textContent = '';
+  }
+});
+
+test('현장 측정에서는 UTF-8이 아닌 파일을 예전처럼 돌려보낸다', async t => {
+  const p = editor(t, undefined, '?field=1&method=journal');
+  await p.upload('document-file', '예전.txt', korean, /^파일을 UTF-8로 저장한 뒤 다시 선택하세요\.$/);
+  assert.equal(p.el('document-text').value, '');
 });
 
 test('빈 PDF 쪽을 세고 올바른 판본을 연결한 뒤 기존 후보에서 해당 쪽을 열고 기간과 행을 함께 발췌한다', async t => {

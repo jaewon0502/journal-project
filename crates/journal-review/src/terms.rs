@@ -1,6 +1,7 @@
 //! The words of a text, for finding sources about the same subject.
 
-use journal_source::js::{Caps, length, nfkc};
+use crate::study::is_measured;
+use journal_source::js::{Caps, length, nfkc, visible};
 use journal_source::names::{Form, Name};
 use journal_source::re;
 use std::collections::HashSet;
@@ -77,7 +78,8 @@ pub(crate) fn terms(text: &str, include_surface: bool) -> Terms {
         "of",
         "to",
     ];
-    let text = nfkc(text).to_lowercase();
+    let text = if is_measured() { text.into() } else { visible(text) };
+    let text = nfkc(&text).to_lowercase();
     let mut result = Terms::default();
     let word = re!(r"[\p{L}\p{N}]+(?:[.,]\d+)?[%％]?");
     // A stem starts at the first letter of its run. The search need not try the others.

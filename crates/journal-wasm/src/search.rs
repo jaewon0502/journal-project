@@ -1,3 +1,4 @@
+use journal_review::study::is_measured;
 use journal_source::search;
 use serde_json::{Value, json};
 
@@ -12,7 +13,8 @@ pub fn call(name: &str, args: &[Value]) -> Option<Value> {
                 None => "",
             };
             let pdf_sha256 = option("pdfSha256").and_then(Value::as_str);
-            json!(search::search(text(0)?, text(1)?, context, pdf_sha256))
+            let find = if is_measured() { search::search_as_measured } else { search::search };
+            json!(find(text(0)?, text(1)?, context, pdf_sha256))
         }
         _ => return None,
     })

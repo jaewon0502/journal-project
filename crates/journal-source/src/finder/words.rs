@@ -1,7 +1,8 @@
 //! The words of a text and the forms they match.
 
-use crate::js::{length, nfkc};
+use crate::js::{length, nfkc, visible};
 use crate::re;
+use crate::study::is_measured;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -27,7 +28,8 @@ pub(crate) fn terms(text: &str) -> Vec<Term> {
     );
     // Keep magnitude and unit on the number: 27억 and 27만 must not both become 27,
     // and 21%포인트, 21%p and 1,000 must match their other spellings.
-    let text = nfkc(text).to_lowercase();
+    let text = if is_measured() { text.into() } else { visible(text) };
+    let text = nfkc(&text).to_lowercase();
     let text = re!(r"(\d),(?=\d{3}(?!\d))").replace_all(&text, |d| d.get(1).unwrap_or_default().into());
     let text = re!(r"(?:%|퍼센트)\s*포인트").replace_all(&text, |_| "%p".into());
     let text =

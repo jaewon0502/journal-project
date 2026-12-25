@@ -8,12 +8,13 @@ use crate::json::compare;
 use crate::period::Period;
 use crate::phase::{Phase, agreement, budget_phase, claim_phase, revision_phase};
 use crate::source::Source;
+use crate::study;
 use crate::terms::{Terms, Wanted, has_digit, terms};
 use crate::triage::reports_speech;
 use budget::BudgetQuestion;
 pub(crate) use index::Index;
 use index::IndexedSource;
-use journal_source::fiscal;
+use journal_source::fiscal::{self, Stage};
 use journal_source::fiscal_table::{self, AmountMatch, RateMatch};
 use journal_source::js::{length, unique};
 use journal_source::re;
@@ -45,7 +46,7 @@ pub(crate) struct Suggestion {
 enum BudgetFit {
     None,
     SameSubject,
-    /// A passage states the wanted amount.
+    /// A passage states the wanted amount, or the vote when the claim has no amount.
     Passage,
     /// A stored table has the wanted cell.
     Cell,
@@ -79,13 +80,14 @@ fn suggest_sources(text: &str, index: &Index) -> Suggestion {
         return suggest_by_words(text, index, true);
     }
     match fiscal_table::registered_rate_question(text) {
-        Some(ask) => suggest_rate(&ask, index),
+        Some(ask) => suggest_rate(text, &ask, index),
         None => suggest_by_words(text, index, false),
     }
 }
 
-/// Suggest tables with the execution rate that a passage asks about.
-fn suggest_rate(ask: &fiscal_table::RateQuestion, index: &Index) -> Suggestion {
+/// Suggest tables with the execution rate that a passage asks about, or else a source that states
+/// the rate of the same project and year in a sentence.
+fn suggest_rate(text: &str, ask: &fiscal_table::RateQuestion, index: &Index) -> Suggestion {
     let (mut candidates, mut bases) = (vec![], vec![]);
     for IndexedSource { source, .. } in &index.sources {
         let RateMatch::Compatible { value, unit, basis } = ask.compare(table(source)) else { continue };
@@ -101,6 +103,11 @@ fn suggest_rate(ask: &fiscal_table::RateQuestion, index: &Index) -> Suggestion {
         );
     }
     if candidates.is_empty() && !index.sources.is_empty() {
+        let by_words = (!study::is_measured()).then(|| suggest_by_words(text, index, false));
+        if let Some(stated) = by_words.filter(|found| !found.candidates.is_empty() && found.caution.is_none())
+        {
+            return stated;
+        }
         return none(
             "등록 자료에서 이 사업의 회계연도와 집행률 기준이 일치하는 셀을 특정하지 못했습니다. 원자료의 행과 분모를 확인하세요.",
         );
@@ -176,6 +183,10 @@ impl<'c> Claim<'c> {
         };
         let question = self.question.as_ref().filter(|ask| !found.conflict && ask.same_subject(candidate));
         let Some(ask) = question else { return Some(found) };
+        if ask.stage == Stage::ExecutionRate {
+            found.fit = if ask.finds_rate(source) { BudgetFit::Passage } else { found.fit };
+            return Some(found);
+        }
         let passages = ask.passages(candidate);
         found.fit = if passages.is_empty() { BudgetFit::SameSubject } else { BudgetFit::Passage };
         if found.fit == BudgetFit::Passage {
@@ -240,6 +251,18 @@ impl<'c> Claim<'c> {
     }
 }
 
+/// Whether the sources show that a budget was rejected, put off or only tabled, and none that it was
+/// passed. A passage that itself tells of such an end agrees with them.
+fn no_vote(text: &str, index: &Index, matches: &[Match]) -> bool {
+    let open = re!("부결|보류|상정");
+    let passed = re!("가결|의결|통과|확정");
+    let matched = |found: &&IndexedSource| matches.iter().any(|other| other.id == found.source.id);
+    let excerpts = || index.sources.iter().filter(matched).map(|found| found.source.excerpt.as_str());
+    !open.test(text)
+        && excerpts().any(|excerpt| open.test(excerpt))
+        && !excerpts().any(|excerpt| passed.test(excerpt))
+}
+
 /// Suggest sources that share words with a passage.
 fn suggest_by_words(text: &str, index: &Index, speech: bool) -> Suggestion {
     let words = terms(text, false);
@@ -274,7 +297,11 @@ fn suggest_by_words(text: &str, index: &Index, speech: bool) -> Suggestion {
             .then_with(|| compare(a.id, b.id))
     });
     let caution = match &claim.question {
-        Some(ask) if !matches.is_empty() && matches.iter().all(|m| m.fit < BudgetFit::Passage) => {
+        Some(ask)
+            if (ask.wants_amount || ask.stage == Stage::Approved && no_vote(text, index, &matches))
+                && !matches.is_empty()
+                && matches.iter().all(|m| m.fit < BudgetFit::Passage) =>
+        {
             Some(fiscal::gap(ask.stage))
         }
         _ if matches.is_empty() && excluded_cell => Some(
@@ -332,6 +359,153 @@ mod tests {
         let suggestion = suggest("도서관 결산액은 7억 원이다.", &Index::new(&sources));
         assert_eq!(suggestion.candidates.len(), 1);
         assert_eq!(suggestion.caution, Some(fiscal::gap(fiscal::Stage::Spent)));
+    }
+
+    #[test]
+    fn a_vote_without_an_amount_has_no_caution() {
+        let sources = [source("a", "시의회 회의록", "예산안은 원안대로 가결되었음을 선포합니다")];
+        let suggestion = suggest("시의회는 2일 예산안을 의결했다.", &Index::new(&sources));
+        assert_eq!((suggestion.candidates.len(), suggestion.caution), (1, None));
+        let suggestion = suggest("시의회는 예산안 300억 원을 의결했다.", &Index::new(&sources));
+        assert_eq!(suggestion.caution, Some(fiscal::gap(Stage::Approved)));
+    }
+
+    #[test]
+    fn minutes_that_reject_or_only_table_a_budget_do_not_show_the_vote() {
+        let caution = |text: &str, excerpts: &[&str]| {
+            let sources: Vec<_> = excerpts.iter().map(|excerpt| source(excerpt, "회의록", excerpt)).collect();
+            suggest(text, &Index::new(&sources)).caution.is_some()
+        };
+        let (text, tabled) =
+            ("시의회는 15일 내년도 예산안을 가결했다.", "제3항 2027년도 예산안을 상정합니다.");
+        let (rejected, passed) = ("2027년도 예산안은 부결되었습니다.", "2027년도 예산안은 가결되었습니다.");
+        assert!(caution(text, &[tabled]) && caution(text, &[rejected]) && caution(text, &[tabled, rejected]));
+        assert!(!caution(text, &[passed]) && !caution(text, &[tabled, passed]));
+        assert!(!caution(text, &["수정안은 부결되고 예산안은 원안대로 가결되었습니다."]));
+        assert!(!caution("시의회는 예산안을 부결했다.", &[rejected]));
+        assert!(!caution(text, &["2027년도 예산안 심사 자료"]));
+    }
+
+    #[test]
+    fn a_stated_rate_comes_first_unless_it_is_of_another_year_or_project() {
+        let sources = [
+            source("a", "2026년 도서관 사업 만족도", "2026년 도서관 사업 이용자 3만 명"),
+            source("b", "결산 자료", "2026년 도서관 사업 집행률 88.2%"),
+        ];
+        let text = "2026년 도서관 사업의 집행률은 88.2%였다.";
+        let suggestion = suggest(text, &Index::new(&sources));
+        assert_eq!((ids(text, &sources), suggestion.caution), (vec!["b".into(), "a".into()], None));
+        let plain = [source("a", "결산 자료", "집행률은 평균 88.2%")];
+        assert_eq!(suggest("지난해 집행률은 88.2%였다.", &Index::new(&plain)).caution, None);
+        for excerpt in [
+            "2026회계연도 도서관 사업 집행률 88.2%",
+            "’26년 도서관 사업 집행률 88.2%",
+            "2026년 도서관 사업 집행률은 88.2%로 목표치를 밑돌았다",
+            "2026년 도서관 사업 결산. 집행률은 88.2%로 전년보다 2%포인트 높다",
+        ] {
+            assert_eq!(suggest(text, &Index::new(&[source("a", "", excerpt)])).caution, None, "{excerpt}");
+        }
+        for excerpt in [
+            "2025년 도서관 사업 집행률 88.2%",
+            "2026년 체육관 사업 집행률 88.2%",
+            "2026년 도서관 사업 집행률(%)\t예산",
+            "2025회계연도 도서관 사업 집행률 88.2%",
+            "'25년 도서관 사업 집행률 88.2%",
+            "전년도 도서관 사업 집행률 88.2%",
+            "2026년 도서관 사업 집행률 목표는 88.2%",
+            "2026년 도서관 사업 집행률은 88.2%에 이를 전망이다",
+        ] {
+            let suggestion = suggest(text, &Index::new(&[source("a", "결산 자료", excerpt)]));
+            assert!(suggestion.candidates.is_empty() && suggestion.caution.is_some(), "{excerpt}");
+        }
+    }
+
+    #[test]
+    fn the_words_after_a_rate_name_no_budget() {
+        let caution = |text: &str, excerpt: &str| {
+            suggest(text, &Index::new(&[source("a", "결산 자료", excerpt)])).caution.is_some()
+        };
+        let own = "2025회계연도 하늬시 예산 집행률 91.3%";
+        for end in [
+            "였다",
+            "로 집계됐다",
+            "를 기록했다",
+            "에 불과했다",
+            "로 저조했다",
+            "로 해솔시(88%)보다 높았다",
+            "로 도내 1위를 차지했다",
+            "로, 도내 평균 88.2%를 웃돌았다",
+        ] {
+            let text = format!("2025년 하늬시의 예산 집행률은 91.3%{end}.");
+            assert!(!caution(&text, own), "{text}");
+            assert!(caution(&text, "2025회계연도 해솔시 예산 집행률 91.3%"), "{text}");
+            assert!(caution(&text, "2024회계연도 하늬시 예산 집행률 91.3%"), "{text}");
+        }
+        assert!(!caution("2025년 하늬시의 예산 집행률은 91.3퍼센트로 집계됐다.", own));
+        // Here the budget is named after the figure.
+        for text in [
+            "2025년 집행률은 91.3%로 해솔시가 가장 높았다.",
+            "2025년 집행률은 91.3%로 해솔시에서 가장 높았다.",
+            "2025년 집행률이 가장 높은 곳은 해솔시로 91.3%였다.",
+        ] {
+            assert!(caution(text, own), "{text}");
+            assert!(!caution(&text.replace("해솔", "하늬"), own), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_words_that_describe_a_rate_are_not_asked_of_the_source() {
+        let caution = |text: &str, excerpt: &str| {
+            suggest(text, &Index::new(&[source("a", "결산 자료", excerpt)])).caution.is_some()
+        };
+        let own = "2025회계연도 하늬시 예산 집행률 91.3%, 불용액 312억원";
+        for text in [
+            "2025년 하늬시의 예산 집행률은 전년보다 2.1%포인트 오른 91.3%였다.",
+            "2025년 하늬시의 예산 집행률은 전국 평균보다 높은 91.3%였다.",
+            "2025년 하늬시의 예산 집행률은 역대 최고인 91.3%를 기록했다.",
+            "2025년 하늬시의 예산 집행률은 목표치를 웃도는 91.3%였다.",
+            "2025년 하늬시의 예산 집행률은 당초 계획을 밑도는 91.3%였다.",
+            "2025년 하늬시의 예산 집행률은 91.3%로 예상보다 낮았다.",
+            "결산서를 보면 2025년 하늬시의 예산 집행률은 91.3%였다.",
+            "감사 결과 2025년 하늬시의 예산 집행률은 91.3%였다.",
+            "시의회 자료를 보면 2025년 하늬시의 예산 집행률은 91.3%였다.",
+            "경기 침체 여파로 2025년 하늬시의 예산 집행률은 91.3%였다.",
+            "2025년 9월 말까지 하늬시의 예산 집행률은 91.3%였다.",
+            "2025년 도내 시군 가운데 하늬시의 예산 집행률은 91.3%였다.",
+            "하늬시 결산 현황을 보면 2025년 예산 집행률은 91.3%였다.",
+            "2025년 하늬시의 예산 집행률은 전년(93.4%)보다 떨어진 91.3%였다.",
+            "2025년 하늬시의 예산 집행률은 지난해 93.4%에서 떨어진 91.3%였다.",
+            "2025년 하늬시의 예산 집행률은 91.3%였고 불용액은 312억원이었다.",
+            "2025년 하늬시의 예산 집행률은 91.3%, 해솔시는 88.2%였다.",
+        ] {
+            assert!(!caution(text, own), "{text}");
+            assert!(caution(text, &own.replace("하늬", "솔빛")), "{text}");
+            assert!(caution(text, &own.replace("2025", "2023")), "{text}");
+        }
+        let library = "2025년 도서관 건립 예산 집행률은 38%에 그쳤고 이월액은 12억원이었다.";
+        assert!(!caution(library, "2025회계연도 도서관 건립 예산 집행률 38%"));
+        assert!(caution(library, "2025회계연도 체육관 건립 예산 집행률 38%"));
+        // The books of a city do not name its province, but two provinces have a county of one name.
+        let city = "2025년 전남 여수시의 예산 집행률은 91.3%였다.";
+        assert!(!caution(city, "2025회계연도 여수시 예산 집행률 91.3%"));
+        assert!(caution(city, "2025회계연도 전남 순천시 예산 집행률 91.3%"));
+        let county = "2025년 경남 고성군의 예산 집행률은 91.3%였다.";
+        assert!(!caution(county, "2025회계연도 경남 고성군 예산 집행률 91.3%"));
+        assert!(caution(county, "2025회계연도 강원 고성군 예산 집행률 91.3%"));
+        let best = "2025년 정부 예산 집행률은 97.3%로 환경부가 가장 높았다.";
+        assert!(!caution(best, "2025회계연도 정부 예산 집행률 환경부 97.3%"));
+        assert!(caution(best, "2025회계연도 정부 예산 집행률 국방부 92.1%"));
+        let best = "2025년 전남에서 예산 집행률이 가장 높은 곳은 신안군으로 94.8%였다.";
+        assert!(!caution(best, "2025회계연도 전남 신안군 예산 집행률 94.8%"));
+        assert!(caution(best, "2025회계연도 전남 완도군 예산 집행률 94.8%"));
+        // A project stands before the rate, too.
+        let project = "2025년 하늬시 도로 정비 사업의 집행률은 전국 평균보다 높은 91.3%였다.";
+        assert!(!caution(project, "2025회계연도 하늬시 도로 정비 사업 집행률 91.3%"));
+        assert!(caution(project, "2025회계연도 하늬시 하천 정비 사업 집행률 91.3%"));
+        for planned in ["집행률 목표는 91.3%다", "집행률 목표를 91.3%로 잡았다", "집행률은 91.3%로 예상된다"]
+        {
+            assert!(caution(&format!("2025년 하늬시의 예산 {planned}."), own), "{planned}");
+        }
     }
 
     #[test]

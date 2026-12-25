@@ -8,8 +8,11 @@ use crate::bytes::MAX_UNPACKED;
 use crate::model::{Caution, Cautions, Cell, Paragraph, Piece, Table};
 use std::collections::HashSet;
 
-/// Longer texts in merged cells are not headings or labels.
+/// Longer texts in merged cells are not headings or labels, except the name of a row of numbers.
 const LONGEST_LABEL: usize = 40;
+
+/// A longer name is a paragraph.
+const LONGEST_NAME: usize = 100;
 
 /// How many places all tables together may have. A report of 157 pages has 6,000.
 const MOST_PLACES: usize = 1 << 22;
@@ -127,6 +130,12 @@ impl Page<'_> {
         }
     }
 
+    /// Count a label that is written again.
+    fn repeat(&mut self, label: String) -> Result<String, Error> {
+        self.repeated += label.len();
+        if self.repeated > MAX_UNPACKED { Err(Error::TooLarge) } else { Ok(label) }
+    }
+
     fn table<'d>(&mut self, table: &'d Table, footers: &mut Vec<&'d [Paragraph]>) -> Result<(), Error> {
         self.places = self.places.saturating_add(table.rows.saturating_mul(table.columns));
         if self.places > MOST_PLACES {
@@ -207,11 +216,14 @@ impl Page<'_> {
                     && !is_corner(cell, row)
                     && (cell.column == column || repeats[*index])
                 {
-                    self.repeated += flat.text.len();
-                    if self.repeated > MAX_UNPACKED {
-                        return Err(Error::TooLarge);
+                    self.repeat(flat.text.clone())?
+                } else if is_label && !is_short && cell.column == column && column < labels && in_row[row] > 0
+                {
+                    let name = shortened(&flat.text);
+                    if name.is_empty() {
+                        self.cautions.add(Caution::LongLabel, 1);
                     }
-                    flat.text.clone()
+                    self.repeat(name)?
                 } else {
                     String::new()
                 };
@@ -302,6 +314,25 @@ impl<'d> Flat<'d> {
             self.text.push(' ');
         }
     }
+}
+
+/// The first words of a long name with …, or nothing for sentences: 여성친화도시 조성 및 양성평등….
+fn shortened(name: &str) -> String {
+    let ends = |mark| name.contains(&format!("{mark} ")) || name.ends_with(mark);
+    if name.chars().count() > LONGEST_NAME || ["다.", "요.", "함.", "임."].into_iter().any(ends) {
+        return String::new();
+    }
+    let room = name.char_indices().nth(LONGEST_LABEL - 1).map_or(name.len(), |(end, _)| end);
+    let start = &name[..room];
+    let whole = if name[room..].starts_with(' ') { None } else { start.rfind(' ') };
+    let start = whole.map_or(start, |space| &start[..space]);
+    // Half a number would be another one.
+    let start = if whole.is_none() && name[start.len()..].starts_with(|c: char| c.is_ascii_digit()) {
+        start.trim_end_matches(|c: char| c.is_ascii_digit() || ",.".contains(c))
+    } else {
+        start
+    };
+    format!("{}…", start.trim_end())
 }
 
 /// Whether a short text gives an amount. In a merged cell it must not be

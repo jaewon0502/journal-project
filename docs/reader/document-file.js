@@ -10,6 +10,19 @@
   const status = byId('document-file-status');
   // The timed studies keep the messages that they were measured with.
   const MEASURED = /[?&](?:field|study)=1(?:&|$)/u.test(root.location?.search ?? '');
+  // Files that editors often get and that this page does not read, with the way that works. The name of
+  // the file stays out of the command: a shell would run what stands in it.
+  const COPIED = '필요한 부분을 복사해 아래 ‘원자료 본문’에 붙여 넣으세요.';
+  const OTHER_KINDS = [
+    [/\.pdf$/iu, 'PDF 파일은 이 화면에서 바로 열 수 없습니다. 받아 둔 저장소 폴더의 터미널에서 python3 tools/prepare_pdf_source.py "원본.pdf"를 실행하고, 만들어진 .journal-source.json을 여기서 여세요. ' +
+      'Poppler가 없으면 cargo run --release -p journal-pdf -- "원본.pdf" --builtin을 실행하세요. 터미널을 쓰지 않는다면 PDF에서 ' + COPIED],
+    [/\.hwpx?$/iu, '한글 문서는 이 화면에서 바로 열 수 없습니다. 받아 둔 저장소 폴더의 터미널에서 cargo run --release -p journal-hwp -- "원본.hwp"를 실행하고, 만들어진 .journal-source.json을 여기서 여세요. ' +
+      '터미널을 쓰지 않는다면 한글에서 ' + COPIED],
+    [/\.(?:xls[xmb]?|csv|tsv|ods)$/iu, '엑셀·CSV 파일은 이 화면에서 열 수 없습니다. 표 프로그램에서 연 뒤 머리글과 단위가 적힌 줄까지 함께 복사해 아래 ‘원자료 본문’에 붙여 넣으세요.'],
+    [/\.docx?$/iu, '워드 문서는 이 화면에서 열 수 없습니다. 워드에서 ' + COPIED]
+  ];
+  // The picker greys out a kind that is not listed, so nobody would see the advice.
+  if (!MEASURED) sourceInput.accept += ',.pdf,.hwp,.hwpx,.xls,.xlsx,.xlsm,.xlsb,.csv,.tsv,.ods,.doc,.docx';
   let current = null;
   let web = null;
   let pdfUrl = '';
@@ -24,6 +37,30 @@
       reader.onerror = () => reject(new Error('파일을 읽지 못했습니다.'));
       reader.readAsArrayBuffer(file);
     });
+  }
+
+  // The text of a file and the encoding that it was read with. UTF-8 comes first. Every try is
+  // strict, so a file that fits none of them is refused.
+  function decode(bytes, name) {
+    const read = label => {
+      try {
+        const decoder = new TextDecoder(label, {fatal:true});
+        return {raw:decoder.decode(bytes), encoding:decoder.encoding};
+      } catch { return null; }
+    };
+    const start = new Uint8Array(bytes).subarray(0, 4096), others = [];
+    if (!MEASURED && !/\.json$/iu.test(name)) {
+      const mark = {'255,254':'utf-16le', '254,255':'utf-16be'}[start.subarray(0, 2).join()];
+      const head = /\.html?$/iu.test(name) && String.fromCharCode(...start).match(/<meta[^>]*?\bcharset\s*=\s*["']?\s*([\w:.-]+)/iu)?.[1];
+      others.push(...(mark ? [mark] : [head || 'euc-kr', 'euc-kr']));
+      // Every file fits a Latin encoding, and Korean pages are often labelled with one by mistake.
+      if (/^(?:iso-?8859|latin|windows-125|us-ascii)/iu.test(others[0])) others.reverse();
+    }
+    for (const label of ['utf-8', ...others]) {
+      const text = read(label);
+      if (text && (label === 'utf-8' || !/[\u0000-\u0008\u000e-\u0019\u001b-\u001f\u007f-\u009f]/u.test(text.raw))) return text;
+    }
+    throw new Error('파일을 UTF-8로 저장한 뒤 다시 선택하세요.');
   }
 
   const line = value => typeof value === 'string' && !/\p{Cc}/u.test(value);
@@ -143,9 +180,9 @@
     try {
       if (/\.html?$/iu.test(file.name) && file.size > 16 * 1024 * 1024) throw new Error('16 MB 이하의 HTML 파일을 선택하거나 본문을 직접 붙여넣으세요.');
       const bytes = await readBytes(file);
-      let raw;
-      try { raw = new TextDecoder('utf-8', {fatal:true}).decode(bytes); }
-      catch { throw new Error('파일을 UTF-8로 저장한 뒤 다시 선택하세요.'); }
+      const other = !MEASURED && OTHER_KINDS.find(([name]) => name.test(file.name));
+      if (other) throw new Error(other[1]);
+      const {raw, encoding} = decode(bytes, file.name);
       const source = parseSource(file.name, raw);
       if (request !== sourceRequest) return;
       // Textarea values use LF even when a TXT or a JSON page contains CRLF.
@@ -179,6 +216,7 @@
         if (web.notes) details.push(...web.notes);
         status.textContent += ' ' + details.join(' · ');
       }
+      if (encoding !== 'utf-8') status.textContent += ' UTF-8 파일이 아니어서 ' + encoding.toUpperCase() + '로 읽었습니다. 글자가 깨져 보이면 원본을 UTF-8로 저장해 다시 여세요.';
     } catch (error) {
       if (request === sourceRequest) status.textContent = error.message;
     }

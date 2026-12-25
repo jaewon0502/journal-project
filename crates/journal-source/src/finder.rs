@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 mod amounts;
 mod captions;
+mod merged;
 mod opening;
 mod publisher;
 mod question;
@@ -23,12 +24,14 @@ mod units;
 mod words;
 
 pub use captions::{HeadingKind, TableAmbiguity, TableHeading, table_ambiguities};
+pub use merged::{MergedLabel, MergedLabels, TableRows};
 pub use publisher::passage_query;
 pub(crate) use publisher::phrase_without_publisher_tag;
 pub use table::{SourceRow, source_rows};
 pub(crate) use words::terms;
 
 use amounts::{AmountMatch, prose_amount_match};
+use merged::MergedCells;
 use opening::wrapped_rate_opening;
 use question::Question;
 use table::{Line, Table, contents_entry, mark_tables, read_lines, unit_heading};
@@ -85,6 +88,8 @@ pub struct Hit<'t> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapped_opening: Option<Row<'t>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_labels: Option<MergedLabels<'t>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Vec<Row<'t>>>,
 }
 
@@ -123,9 +128,16 @@ pub fn find<'t>(document: &'t str, raw_query: &str, options: Options) -> Vec<Hit
     {
         target = row;
     }
-    let search = Search { wanted: &wanted, rows, tables, question, target, weights, options };
+    let merged = MergedCells::read(&rows, &wanted);
+    let search = Search { wanted: &wanted, rows, tables, merged, question, target, weights, options };
     let mut scored: Vec<_> = (0..search.rows.len()).filter_map(|row| search.score(row)).collect();
     scored.sort_by(Scored::order);
+    // The row of another region is no first answer, even if it holds the figure of the claim.
+    let is_other = |found: &Scored| search.merged.is_other(&search.rows, &wanted, found.row);
+    let own = scored.iter().position(|found| !is_other(found));
+    if let Some(own) = own.filter(|own| *own > 0) {
+        scored[..=own].rotate_right(1);
+    }
     scored.iter().take(3).map(|found| search.hit(found)).collect()
 }
 
@@ -257,6 +269,7 @@ struct Search<'a, 't> {
     wanted: &'a [Term],
     rows: Vec<Line<'t>>,
     tables: Vec<Table>,
+    merged: MergedCells,
     question: Question<'a>,
     target: Target,
     /// By term.
@@ -374,6 +387,9 @@ impl<'t> Search<'_, 't> {
         if let Some(table) = row.table {
             score += self.sum(self.nearby(i, table)) * 0.5;
         }
+        // The label of a merged cell belongs to every row that it spans.
+        let label = self.merged.words(&self.rows, self.wanted, i);
+        score += self.sum(label.into_iter().filter(|word| !own().any(|own| own.term == word.term)));
         if names_measure == Some(false)
             && !self.question.measures.is_empty()
             && !row.words.is_empty()
@@ -450,6 +466,7 @@ impl<'t> Search<'_, 't> {
             wrapped_opening: above
                 .filter(|_| with_context)
                 .and_then(|above| wrapped_rate_opening(self.question.text, row, above)),
+            merged_labels: self.merged.show(&self.rows, found.row),
             context: with_context.then(|| self.context(found.row)),
         }
     }
@@ -554,8 +571,9 @@ mod tests {
         let tables = mark_tables(&mut rows);
         let weights = match_words(&mut rows, &tables, &wanted, &[query]);
         let (question, options) = (Question::new(query, &wanted), Options::default());
-        let search =
-            Search { wanted: &wanted, rows, tables, question, target: Target::Open, weights, options };
+        let merged = MergedCells::read(&rows, &wanted);
+        let target = Target::Open;
+        let search = Search { wanted: &wanted, rows, tables, merged, question, target, weights, options };
         (0..search.rows.len()).map(|row| search.word_score(row, None)).collect()
     }
 

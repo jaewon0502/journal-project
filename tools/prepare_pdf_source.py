@@ -25,7 +25,8 @@ def poppler(data, layout):
             ['pdftotext', layout, '-enc', 'UTF-8', '-eol', 'unix', '-', '-'],
             input=data, capture_output=True, env={**os.environ, 'LC_ALL': 'C'})
     except FileNotFoundError:
-        raise ValueError('Poppler의 pdftotext를 설치한 뒤 다시 실행하세요.') from None
+        raise ValueError('Poppler의 pdftotext를 설치한 뒤 다시 실행하세요. '
+                         'Rust가 있으면 Poppler 없이 cargo run --release -p journal-pdf -- "원본.pdf" --builtin으로 만들 수 있습니다.') from None
     if extraction.returncode or b'Syntax Error' in extraction.stderr:
         raise ValueError('PDF를 읽지 못했습니다. 암호 설정이나 파일 손상 여부를 확인하세요.')
     return extraction.stdout.decode('utf-8')

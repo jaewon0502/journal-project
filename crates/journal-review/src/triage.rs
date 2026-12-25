@@ -1,9 +1,12 @@
 //! What an editor should check in a passage, and which verdicts fit it.
 
+mod claims;
 mod policy;
 mod poll;
+mod record;
 
 use crate::decision::{divides_reported_words, is_byline_or_credit, require_reported_fact};
+use crate::numbers::measures;
 use crate::reading;
 use crate::segments::subjects_of;
 use crate::study;
@@ -14,6 +17,7 @@ use crate::wording::{
 };
 use journal_source::js::Re;
 use journal_source::re;
+pub(crate) use record::cites_a_record;
 use std::ops::Range;
 
 /// What to check in a passage, and the verdicts that it allows.
@@ -96,26 +100,49 @@ fn passes_on(text: &str) -> bool {
 /// How the line begins that names the words of a record in what may be an opinion.
 const CHECKABLE: &str = "확인할 사실일 수 있는 말";
 
+impl Triage {
+    /// Mark a passage inside a quotation that an earlier passage opens. The words are those of the
+    /// speaker, so the verdict on the speech is possible, too.
+    pub fn mark_as_quoted(&mut self) {
+        self.hints.insert(0, "앞에서 열린 인용문 안의 문장입니다. 누가 한 말인지 확인하세요.".into());
+        if !self.allowed_statuses.contains(&Status::Attribution) {
+            self.allowed_statuses.push(Status::Attribution);
+        }
+    }
+}
+
 /// Read a passage. `previous` is the passage before it in the same paragraph, or empty.
 pub(crate) fn triage(text: &str, previous: &str) -> Triage {
     let (speech, suspicion) = (reports_speech(text), allegation().test(text));
     let (number, evaluation) = (quantitative().test(text), has_assessment(text));
     let event = event_fact().test(text);
     let opinion = (number || event) && may_be_an_opinion(text, speech || suspicion);
-    let (judgment, passed_on) = (judges(text) || duty(text), !speech && passes_on(text));
+    let (record, later) = (speech && cites_a_record(text), !study::is_measured());
+    // A rule of a law is no judgment: …은 10일 전까지 의결해야 한다.
+    let (judgment, passed_on) = (judges(text) || (duty(text) && !record), !speech && passes_on(text));
+    let own_claims = if later { claims::hints(text, speech && !record) } else { vec![] };
+    // The studies had this line beside dates too.
+    let measured = if later { measures(text) } else { amount(text) };
     let figure_hint = poll::review_hint(text, previous)
-        .or_else(|| amount(text).then(|| "수치의 기간, 단위, 분모와 비교 기준을 확인하세요.".into()));
+        .or_else(|| measured.then(|| "수치의 기간, 단위, 분모와 비교 기준을 확인하세요.".into()));
     let hint = |shown: bool, hint: &str| shown.then(|| hint.to_owned());
     let mut hints: Vec<_> = [
         hint(
-            speech,
+            record,
+            "문장에 적힌 통계나 법령, 기록을 직접 찾아 대조하세요.",
+        ),
+        hint(
+            speech && !record,
             "누가 누구에 대해 어떤 말을 했는지 원발언과 대조하세요. 발언 내용 자체의 사실성은 별도 쟁점입니다.",
         ),
         hint(
             passed_on,
             "누가 언제 낸 입장·조사·추산인지 그 원자료와 대조하세요. 내용이 사실인지는 별도로 확인해야 합니다.",
         ),
-        hint(suspicion, "의혹 제기·수사·확정 판단의 단계, 당사자의 답변과 추가 근거를 확인하세요."),
+        hint(
+            suspicion || later && claims::tells_of_a_crime(text),
+            "의혹 제기·수사·확정 판단의 단계, 당사자의 답변과 추가 근거를 확인하세요.",
+        ),
         figure_hint,
         hint(judgment, "평가·비판의 주체와 강도를 보존하고 확인할 사실이 함께 있는지 살펴보세요."),
         hint(
@@ -125,6 +152,7 @@ pub(crate) fn triage(text: &str, previous: &str) -> Triage {
     ]
     .into_iter()
     .flatten()
+    .chain(own_claims)
     .collect();
     let mut allowed_statuses = by_words(text, speech, suspicion, evaluation, number || event);
     let mut offer = |status, first: bool| {
@@ -132,11 +160,12 @@ pub(crate) fn triage(text: &str, previous: &str) -> Triage {
             allowed_statuses.insert(if first { 0 } else { allowed_statuses.len() }, status);
         }
     };
-    if !speech {
-        if !alleges(text) && !judges(text) {
-            offer(Status::Fact, !duty(text));
-        }
-    } else if !accuses(text) && !reading::tells_on_others(text) {
+    // A cited record states the fact itself. What its row offers as speech stays, because older
+    // verdicts rest on it.
+    if (!speech || record) && !alleges(text) && !judges(text) {
+        offer(Status::Fact, !duty(text));
+    }
+    if speech && !accuses(text) && !reading::tells_on_others(text) {
         // `decide` refuses more than the reading sees, so no row offers what it would refuse.
         if reading::states_a_fact(text) && require_reported_fact(text).is_ok() {
             offer(Status::Fact, false);

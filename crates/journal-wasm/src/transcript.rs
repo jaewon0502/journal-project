@@ -1,9 +1,11 @@
-use journal_source::transcript::{RankedPassage, english_speaker_contexts, lookup};
+use journal_review::study::is_measured;
+use journal_source::transcript::{RankedPassage, english_speaker_contexts, joins_quotations, lookup};
 use serde_json::{Value, json};
 
 pub fn call(name: &str, args: &[Value]) -> Option<Value> {
     let text = args.first()?.as_str();
     match name {
+        "lookup" if is_measured() && joins_quotations(args.get(1)?.as_str()?) => Some(Value::Null),
         "lookup" => serde_json::to_value(lookup(text?, args.get(1)?.as_str()?)).ok(),
         "englishSpeakerContexts" => {
             let passages: Option<Vec<_>> = args.get(1)?.as_array()?.iter().map(ranked_passage).collect();

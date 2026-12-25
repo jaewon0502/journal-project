@@ -8,6 +8,8 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    env:
+      REQUIRE_POPPLER: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -15,6 +17,12 @@ jobs:
           python-version: '3.11'
       - name: Install research validation dependency
         run: python -m pip install -r requirements-research.txt
+      # The tests that turn a real PDF into text need it, and they fail without it here.
+      - name: Install Poppler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends poppler-utils
+          pdftotext -v
       - name: Offline artifact and regression checks
         run: python tools/run_checks.py
       - uses: actions/setup-node@v4

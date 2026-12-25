@@ -7,10 +7,12 @@
 //! * `parse` reads amounts, dates, clock times and labels, with `units` and `dates`.
 //! * `source` adds the units of headings and the names beside each amount.
 //! * `terms` sorts the amounts of the excerpts by the names and the times of the sentence.
+//! * `beside` tells what a change is measured against, and a profit from a loss.
 //! * `cues` reads the words that ask for arithmetic, and `lists` finds what can be counted.
 //! * `derive` compares values and looks for one step of arithmetic.
 //! * `years` tells which years 지난해 and 올해 are, if the article has a date.
 
+mod beside;
 mod cues;
 mod dates;
 mod derive;
@@ -25,7 +27,7 @@ mod years;
 use cues::{Cue, cue_after, cue_before};
 use dates::{Date, Part};
 use derive::{Goal, Match, Step};
-use journal_source::js::{after, before};
+use journal_source::js::{Caps, after, before, is_invisible};
 use journal_source::re;
 use parse::{Amount, Figure, Label, Reading, Sign};
 use serde::Serialize;
@@ -35,7 +37,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
-use terms::{Term, Vocabulary, distinct, terms};
+use terms::{Series, Term, Vocabulary, distinct, terms};
 use units::Unit;
 
 /// Why a figure has a note.
@@ -102,6 +104,41 @@ pub fn article_year(date: &str) -> Option<u32> {
     years::article_year(date)
 }
 
+/// Whether a text prints an amount whose period, unit and denominator an editor should check: 24마리,
+/// 2505.01, 12.4대 1. A date, a time, an age, a number in words and the number of a thing (제12조, 3호선) are
+/// none.
+pub(crate) fn measures(text: &str) -> bool {
+    let text = parse::fold(text);
+    // 신청 기간은 30일이다 and 영업정지 15일 are lengths. 기간은 3일부터 names a day.
+    let days = re!(
+        r"(?:기간|일수|회기|정지)[은는이가을를]?\s?\d+일(?!\s?(?:부터|까지|에(?!서)|오전|오후|자))|\d일\s?(?:이내|안에)"
+    );
+    if days.test(&text) {
+        return true;
+    }
+    parse::read(&text).iter().filter(|figure| source::counts(figure)).any(|figure| {
+        let printed = &text[figure.range.clone()];
+        let (earlier, tail) = (&text[..figure.range.start], &text[figure.range.end..]);
+        printed.starts_with(|c: char| c.is_ascii_digit())
+            && figure.amounts().any(|amount| match amount.unit {
+                // 4.3 사건 and 11.24. are days, and 챗GPT 4.5 is a version.
+                Unit::Bare => {
+                    let day = re!(r"^(?:1[0-2]|[1-9])\.(?:3[01]|[12]\d|[1-9])$").test(printed);
+                    let measured = re!(r"(?:규모|[률율수점])[은는이가]?\s?$").test(earlier);
+                    amount.step < 1.0 && (measured || !day && !re!(r"[A-Za-z]\s?$").test(earlier))
+                }
+                Unit::Age => false,
+                // 버스 4대를, but not 4대강 and 3대 특검.
+                Unit::Thing if printed.ends_with('대') => {
+                    !re!(r"^\s?(?![를가의도은는로와])[가-힣]").test(tail)
+                }
+                Unit::Mass => !re!(r"^\s?(?:급\s)?[가-힣]{0,3}(?:트럭|화물차)").test(tail),
+                // 2번 출구, 3동 and 1인 시위 are names.
+                _ => !re!(r"[번동]$|^1인$").test(&amount.text),
+            })
+    })
+}
+
 /// Compare the figures of a sentence with all excerpts together. Speech sources and content
 /// sources need a call each: a transcript holds every figure that the speaker said. Without the
 /// date of the article nothing is said about the years of 지난해 and 올해.
@@ -116,11 +153,19 @@ pub fn unsupported_numbers(sentence: &str, excerpts: &[String], article_date: Op
     let mut check = NumberCheck::default();
     let mut other_year = false;
     let mut last_date: Option<usize> = None;
+    // Where the characters that folding keeps stand in the sentence, in UTF-16 units.
+    let mut at = 0;
+    let mut places = vec![];
+    for c in sentence.chars() {
+        if !is_invisible(c) {
+            places.push(at..at + c.len_utf16());
+        }
+        at += c.len_utf16();
+    }
     for (i, figure) in figures.iter().enumerate() {
         let range = &figure.range;
-        // Folding keeps the number of characters.
-        let offset = |at: usize| sentence.chars().take(text[..at].chars().count()).map(char::len_utf16).sum();
-        let (start, end) = (offset(range.start), offset(range.end));
+        let characters = |at: usize| text[..at].chars().count();
+        let (start, end) = (places[characters(range.start)].start, places[characters(range.end) - 1].end);
         let words = |start: usize, end: usize| {
             String::from_utf16_lossy(
                 &sentence.encode_utf16().skip(start).take(end - start).collect::<Vec<_>>(),
@@ -284,6 +329,7 @@ impl<'a> Comparison<'a> {
                 Reading::Amount(amount) => self.amount(place, figure, amount),
                 Reading::Date(date, part) => self.date(figure, date, *part),
                 Reading::Clock(minutes, certain) => self.clock(*minutes, *certain),
+                Reading::Score(goals) => self.score(*goals, &self.text[figure.range.end..]),
                 Reading::Label(label) => match self.label(label) {
                     // An amount that is a label too, such as 20대, needs a label that is equal.
                     None if figure.readings.len() > 1 => continue,
@@ -292,6 +338,7 @@ impl<'a> Comparison<'a> {
                 },
             };
             match read {
+                Answer::Unsupported(_) if self.is_printed_pair(figure) => return Answer::Held,
                 Answer::Unsupported(Reason::OtherItem) => return read,
                 Answer::Unsupported(_) if matches!(answer, Answer::Unsupported(_)) => {}
                 Answer::Unsupported(_) => answer = read,
@@ -302,23 +349,37 @@ impl<'a> Comparison<'a> {
     }
 
     fn amount(&self, place: usize, figure: &Figure, amount: &Amount) -> Answer {
+        // The year in 1년 전보다 is a base and no figure.
+        let time = matches!(amount.unit, Unit::Months | Unit::Minutes) && amount.value == amount.size;
+        if time && beside::begins_with_a_past(&self.text[figure.range.end..]) {
+            return Answer::Held;
+        }
         let (mut hits, mut others, mut opposite) = (vec![], vec![], vec![]);
-        let (mut other_unit, mut shown) = (false, None);
+        let (mut other_unit, mut other_side, mut shown) = (false, false, None);
         let cue = match cue_before(&self.text[..figure.range.start], Sign::None) {
             Cue::None => cue_after(after(self.text, figure.range.end, NEAR)),
             cue => cue,
         };
         // 17개 시도지사 are 17명.
         let loose = |value: &Amount| value.unit == Unit::Person && re!(r"[개곳]$").test(&amount.text);
+        // In 표결은 5대 4였다 the 5대 are 5명 and no machines.
+        let tail = &self.text[figure.range.end..];
+        let vote = self.text[figure.range.clone()].ends_with('대') && re!(r"^\s?\d").test(tail);
         let mut held = self.is_number_of(amount);
         for term in &self.terms {
             let value = term.amount;
             match amount.agrees(value.value) {
                 Some(kind) if !amount.unit.fits(value.unit) => {
                     held |= kind == Match::Same && loose(value);
-                    other_unit |= kind == Match::Same && amount.unit.is_mistaken_for(value.unit);
+                    let mistaken = kind == Match::Same && amount.unit.is_mistaken_for(value.unit);
+                    held |= mistaken && vote;
+                    other_unit |= mistaken && !vote;
                 }
-                Some(_) if self.is_opposite(cue, amount, term) => opposite.push(term),
+                Some(_) if self.is_other_side(place, term) => {
+                    opposite.push(term);
+                    other_side = true;
+                }
+                Some(_) if self.is_opposite(place, cue, amount, term) => opposite.push(term),
                 Some(kind) => {
                     hits.push(term);
                     let sign = if kind == Match::Same { "=" } else { "≒" };
@@ -343,11 +404,39 @@ impl<'a> Comparison<'a> {
             }
             _ => {}
         }
+        // An index of 116.38 is no rival of its own rate, which is printed with a %.
+        let share = |term: &Term| matches!(term.amount.unit, Unit::Percent | Unit::Point);
+        if hits.iter().all(|hit| share(hit)) && !others.iter().all(|other| share(other)) {
+            let rates: Vec<Series> = hits.iter().map(|hit| Series::new(hit)).collect();
+            let is_index = |other: &Term| rates.iter().any(|rate| rate.same_item(&Series::new(other)));
+            others.retain(|other| share(other) || !is_index(other));
+        }
+        // 2.7% beside 전년 동월 대비 and 0.4% beside 전월 대비 are two items. A figure without a base, such as
+        // the index itself, is no rival of a change.
+        if let Some(base) = self.places[place].base {
+            let same = |term: &Term| term.place.base == Some(base);
+            if hits.iter().any(|hit| same(hit)) {
+                hits.retain(|hit| same(hit));
+                others.retain(|other| same(other));
+                opposite.retain(|other| same(other));
+            } else if !hits.is_empty()
+                && hits.iter().all(|hit| hit.place.base.is_some())
+                && others.iter().any(|other| same(other))
+            {
+                return Answer::Unsupported(Reason::OtherItem);
+            } else if hits.is_empty() && opposite.iter().any(|other| same(other)) {
+                opposite.retain(|other| same(other));
+                others.retain(|other| same(other));
+            }
+        }
         if let Some(how) = shown {
             if let Some(answer) = self.other_year(place, figure, amount, &hits) {
                 return answer;
             }
+            // 0.4% beside 국내총생산 is a rise, and beside 수출 it is a fall.
+            let own = self.vocabulary.shared(&self.places[place].names);
             return match how {
+                _ if beside_others(own, &hits, opposite.iter()) => Answer::Unsupported(Reason::Direction),
                 _ if self.names_another_item(place, figure, cue, &hits, &others) => {
                     Answer::Unsupported(Reason::OtherItem)
                 }
@@ -360,10 +449,15 @@ impl<'a> Comparison<'a> {
                 None => Answer::Held,
             };
         }
+        let another = || self.names_another_item(place, figure, cue, &opposite, &others);
+        // A loss that is printed as a profit needs no arithmetic.
+        if other_side && !another() {
+            return Answer::Unsupported(Reason::Direction);
+        }
         if let Some(answer) = self.calculate(place, figure, amount) {
             return answer;
         }
-        if held || self.is_unsure(figure, amount) {
+        if held || self.is_unsure(place, amount) {
             return Answer::Held;
         }
         // From 57% to 61% are 4%p and no 4%.
@@ -371,8 +465,9 @@ impl<'a> Comparison<'a> {
         let other_unit = other_unit
             || amount.unit == Unit::Percent
                 && matches!(self.goal(place, figure, &points).derive(), Step::Found(_));
-        // The other direction of another item says nothing about this one.
-        let turned = !opposite.is_empty() && !self.names_another_item(place, figure, cue, &opposite, &others);
+        // The other direction of another item says nothing about this one. A loss is printed all the same:
+        // 영업손실 312억원(전년 영업이익 105억원).
+        let turned = other_side || !opposite.is_empty() && !another();
         Answer::Unsupported(match (other_unit, turned) {
             (true, _) => Reason::Unit,
             (_, true) => Reason::Direction,
@@ -566,13 +661,58 @@ impl<'a> Comparison<'a> {
         }
     }
 
+    /// Whether the excerpt prints a value as the opposite result: 410억 원 적자 beside 당기순이익 410억 원, and
+    /// 9도 beside -9℃ where neither of the two is a difference and no word tells of frost.
+    fn is_other_side(&self, place: usize, term: &Term) -> bool {
+        let own = &self.places[place];
+        if let (Some(own), Some(printed)) = (own.side, term.place.side) {
+            return own.is_opposite(printed);
+        }
+        let cold = re!(
+            r"영하|영상|영점|마이너스|추[웠위운]|낮|내[려렸린리]|떨어|하강|하락|편차|차이|차가|보다|일교차"
+        );
+        let change = || {
+            term.place.base.is_some()
+                || term.place.names.iter().any(|name| re!(r"차$|변화|변동").test(name))
+                || cue_after(after(self.text, self.figures[place].range.end, NEAR)) != Cue::None
+        };
+        term.amount.unit == Unit::Degree
+            && term.amount.sign == Sign::Minus
+            && self.figures[place]
+                .amounts()
+                .all(|amount| amount.unit == Unit::Degree && amount.sign == Sign::None)
+            && !cold.test(self.text)
+            && !change()
+    }
+
     /// Whether a value of the excerpt has the other sign: 5% 늘었다 beside -5%.
-    fn is_opposite(&self, cue: Cue, amount: &Amount, term: &Term) -> bool {
+    fn is_opposite(&self, place: usize, cue: Cue, amount: &Amount, term: &Term) -> bool {
         // ▲ can be either.
         if [amount.sign, term.amount.sign].contains(&Sign::Triangle) {
             return false;
         }
+        // 2만 명 늘었다 beside 전년동월대비 2만명 감소.
+        let same_base = self.places[place].base.is_some_and(|base| term.place.base == Some(base));
         let text = &self.sources[term.source].text;
+        // A loss that shrinks by 30억 원 is a result that rises by 30억 원.
+        let mirrored = || {
+            let figure = &self.figures[place].range;
+            let own = beside::change_of_a_loss(
+                before(self.text, figure.start, WIDE),
+                after(self.text, figure.end, NEAR),
+            );
+            let Some(own) = own else { return false };
+            // The label 영업이익(손실) is both.
+            if term.place.table.is_some() {
+                let names = &term.place.names;
+                return names.iter().any(|name| beside::change_of_a_loss(name, "") == Some(!own));
+            }
+            let line = before(text, term.start, NEAR).rsplit('\n').next().unwrap_or_default();
+            beside::change_of_a_loss(line, after(text, term.end, NEAR)) == Some(!own)
+        };
+        if cue != Cue::None && mirrored() {
+            return false;
+        }
         let falls = || {
             let near = [before(text, term.start, 30), after(text, term.end, 30)];
             near.iter().any(|near| {
@@ -592,10 +732,12 @@ impl<'a> Comparison<'a> {
                 let line = &text[start.map_or(0, |at| at + 1)..end.map_or(text.len(), |at| term.end + at)];
                 cue == Cue::Change(Some(false)) && !re!(r"감소|감액|감축|삭감|축소|줄|△|▲|▼|▽").test(line)
             }
-            (Sign::None, Sign::None) if matches!(amount.unit, Unit::Percent | Unit::Point) => {
+            (Sign::None, Sign::None) if matches!(amount.unit, Unit::Percent | Unit::Point) || same_base => {
                 let Cue::Change(Some(up)) = cue else { return false };
                 let line = text[..term.start].rfind('\n').map_or(0, |at| at + 1);
-                let beside = cue_after(after(text, term.end, NEAR));
+                // 3.12p(+0.36%) 상승
+                let behind = re!(r"^\([^()]{1,20}\)").remove_first(after(text, term.end, NEAR));
+                let beside = cue_after(&behind);
                 let beside = if beside == Cue::None {
                     cue_before(&text[line..term.start], Sign::None)
                 } else {
@@ -616,6 +758,14 @@ impl<'a> Comparison<'a> {
         hits: &[&Term],
         others: &[&Term],
     ) -> bool {
+        // The words beside 7대 4 name both numbers.
+        if figure.bare() && re!(r"\d\s?대\s?$").test(before(self.text, figure.range.start, 6)) {
+            return false;
+        }
+        // Nobody can tell whose 계 it is where a merged cell above is left out.
+        if hits.iter().any(|hit| hit.place.unnamed_total) {
+            return false;
+        }
         // The margin of error of a survey is no result.
         let error = |term: &&Term| term.place.names.iter().any(|name| name.contains("오차"));
         if hits.iter().all(error) && !self.text.contains("오차") {
@@ -651,7 +801,8 @@ impl<'a> Comparison<'a> {
     }
 
     /// Figures that a text uses loosely, so that a note would mostly be wrong.
-    fn is_unsure(&self, figure: &Figure, amount: &Amount) -> bool {
+    fn is_unsure(&self, place: usize, amount: &Amount) -> bool {
+        let figure = &self.figures[place];
         let (earlier, tail) = (before(self.text, figure.range.start, 2), &self.text[figure.range.end..]);
         // 코로나19, 한 명, 1년 새.
         let name = amount.unit == Unit::Bare && earlier.ends_with(|c| ('가'..='힣').contains(&c));
@@ -664,7 +815,10 @@ impl<'a> Comparison<'a> {
             .flat_map(|source| source.readings())
             .filter(|r| matches!(r, Reading::Clock(..)));
         let known = self.dates.len() > 1 || amount.size < 1440.0 && clocks.take(2).count() > 1;
-        let since = time && !known && re!(r"^\s?(?:전|만에|만의|새|사이|뒤|후)").test(tail);
+        let since = time
+            && !known
+            && re!(r"^\s?(?:전|만에|만의|새|사이|뒤|후)").test(tail)
+            && !self.tells_of_such_a_period(place, amount, tail);
         let since = since
             || time
                 && re!(r"^\s?연속").test(tail)
@@ -676,6 +830,47 @@ impl<'a> Comparison<'a> {
                 bare && [1e3, 1e4, 1e6, 1e8].iter().any(|size| amount.agrees(value.value * size).is_some())
             });
         name || one || time && amount.value == amount.size || since || headless
+    }
+
+    /// Whether an excerpt states another period for the same thing: 공포 후 6개월 beside 공포 3개월 뒤, 공장은
+    /// 3년 뒤 beside 공장은 2년 뒤, 실업률은 3년 만에 최고 beside 실업률은 5년 만에 최고. Other periods say
+    /// nothing, because the article can have counted its own from two dates.
+    fn tells_of_such_a_period(&self, place: usize, amount: &Amount, tail: &str) -> bool {
+        let start = self.figures[place].range.start;
+        let periods: Vec<&Amount> = if let Some(record) = record(tail) {
+            // 2021년 이후 최고 is a period too.
+            if self.sources.iter().any(|source| re!(r"이후|이래").test(&source.text)) {
+                return false;
+            }
+            let names = self.vocabulary.shared(&self.places[place].names);
+            let same = |term: &&Term| {
+                let behind = after(&self.sources[term.source].text, term.end, 12);
+                self::record(behind) == Some(record) && names & term.shared != 0
+            };
+            self.terms.iter().filter(same).map(|term| term.amount).collect()
+        } else if re!(r"^\s?(?:뒤|후)(?:인|에|에는|엔|의|부터|면|쯤)?(?![가-힣])").test(tail)
+            && let Some(from) = counted_from(before(self.text, start, 16), tail)
+        {
+            // Of a factory a year says as much as a period, and what has happened can be counted.
+            let law = re!("^(?:공포|시행|발효)").test(from);
+            let year = |date: &Date| date.get(Part::Year).is_some();
+            if !law && (self.dates.iter().any(year) || re!(r"[았었였했됐]다").test(tail)) {
+                return false;
+            }
+            let same = |term: &&Term| {
+                let text = &self.sources[term.source].text;
+                counted_from(before(text, term.start, 16), after(text, term.end, 12)) == Some(from)
+            };
+            self.terms.iter().filter(same).map(|term| term.amount).collect()
+        } else {
+            return false;
+        };
+        // 38개월 can be told as 3년, and 1년 is no other word for 3개월 or 6개월.
+        let differs = |other: &&Amount| {
+            other.unit == amount.unit
+                && (other.value - amount.value).abs() >= amount.size.max(other.size) / 2.0
+        };
+        !periods.is_empty() && periods.iter().all(differs)
     }
 
     fn date(&self, figure: &Figure, date: &Date, part: Part) -> Answer {
@@ -726,6 +921,64 @@ impl<'a> Comparison<'a> {
         if held { Answer::Held } else { Answer::Unsupported(Reason::Missing) }
     }
 
+    /// Whether the two numbers of a score stand in the excerpts, whichever side comes first: in one piece, as
+    /// the sum of the quarters or of two games, or apart, 해솔 3골, 가람 1골.
+    /// `tail` is the text behind the score. A record prints the final score and seldom the one at half
+    /// time, so nothing is said about 전반을 1-0으로 앞선 채.
+    fn score(&self, goals: [u32; 2], tail: &str) -> Answer {
+        let [a, b] = goals;
+        let printed = |goal: u32| {
+            let same = |reading: &Reading| match reading {
+                Reading::Amount(amount) => amount.value == f64::from(goal),
+                Reading::Label(label) => label.number == goal.to_string(),
+                _ => false,
+            };
+            // The numbers of another score are no goals of this one.
+            let whole = |figure: &&Figure| !matches!(figure.readings[..], [Reading::Score(_), ..]);
+            let figures = self.sources.iter().flat_map(|source| &source.figures).filter(whole);
+            figures.filter(|figure| figure.readings.iter().any(same)).count()
+        };
+        let apart = || printed(a) > usize::from(a == b) && printed(b) > 0;
+        let between = re!(r"^\s?으?로\s(?:[가-힣]+\s){0,3}?(?:앞[섰서선]|뒤[졌진지])").test(tail)
+            || re!(r"^\s?으?로\s(?:[가-힣]+\s){0,3}?(?:끝|마[쳤치친무])").test(tail)
+                && re!(r"전반|쿼터|피리어드|\d(?:세트|회)|이닝").test(self.text);
+        let held =
+            between || re!(r"합계|합산|통산|종합|누적").test(self.text) || self.prints_pair(goals) || apart();
+        if held { Answer::Held } else { Answer::Unsupported(Reason::Missing) }
+    }
+
+    /// Whether an excerpt prints two numbers as a score, or games whose scores make them.
+    fn prints_pair(&self, [a, b]: [u32; 2]) -> bool {
+        self.sources.iter().any(|source| {
+            let pairs = re!(r"(?<!\d)(\d{1,3})\s?[-:대~]\s?(\d{1,3})(?!\d)").match_all(&source.text);
+            let pairs: Vec<[u32; 2]> = pairs.iter().filter_map(both).collect();
+            (0..pairs.len()).any(|from| {
+                let sums = pairs[from..].iter().take(9).scan([0, 0], |sum, pair| {
+                    *sum = [sum[0] + pair[0], sum[1] + pair[1]];
+                    Some(*sum)
+                });
+                sums.into_iter().any(|sum| sum == [a, b] || sum == [b, a])
+            })
+        })
+    }
+
+    /// 5대4로 판결했다 beside 5-4 의견: no list knows every word for a vote or a game, so a pair that the
+    /// excerpts print is one, whatever the sentence says about it.
+    fn is_printed_pair(&self, figure: &Figure) -> bool {
+        if !matches!(figure.readings[..], [Reading::Amount(_), ..]) {
+            return false;
+        }
+        let pair =
+            re!(r"^(\d{1,3})\s?[-:대]\s?(\d{1,3})(?!\d|[.,]\d)").exec(&self.text[figure.range.start..]);
+        let pair = pair.or_else(|| {
+            let earlier = before(self.text, figure.range.start, 6);
+            let start =
+                figure.range.start - re!(r"(?<![\d,.])\d{1,3}\s?[-:대]\s?$").exec(earlier)?.all().len();
+            re!(r"^(\d{1,3})\s?[-:대]\s?(\d{1,3})(?!\d|[.,]\d)").exec(&self.text[start..])
+        });
+        pair.as_ref().and_then(both).is_some_and(|goals| self.prints_pair(goals))
+    }
+
     /// Whether the excerpts hold a label. `None` when they have none of its kind.
     fn label(&self, label: &Label) -> Option<bool> {
         let same =
@@ -755,6 +1008,27 @@ fn beside_others<'t>(names: u128, hits: &[&Term], others: impl Iterator<Item = &
     distinct(hits.iter().map(|hit| hit.shared & names))
         .iter()
         .all(|here| others.iter().any(|other| other != here && other & here == *here))
+}
+
+/// 최고, 최저 or 최대 after 3년 만에.
+fn record(tail: &str) -> Option<&str> {
+    re!(r"^\s?만[에의]?\s(최[가-힣])").exec(tail)?.get(1)
+}
+
+/// What a period counts from: a law (공포 후 6개월, 공포 3개월 뒤) or something that is to come (공장은 2년 뒤).
+fn counted_from<'t>(earlier: &'t str, tail: &str) -> Option<&'t str> {
+    if let Some(found) = re!(r"(공포|시행|발효)[가-힣]?\s?(?:이후|후|뒤)\s(?:약\s)?$").exec(earlier)
+    {
+        return found.get(1);
+    }
+    let later = re!(r"^\s?(?:(?:뒤|후)(?![가-힣]{2})|이?\s?(?:경과|지[나난]))").test(tail);
+    let found = re!(r"(공포|시행|발효|[가-힣]+[은는이가])\s(?:약\s)?$").exec(earlier).filter(|_| later)?;
+    found.get(1)
+}
+
+/// The two numbers of a score.
+fn both(pair: &Caps) -> Option<[u32; 2]> {
+    Some([pair.get(1)?.parse().ok()?, pair.get(2)?.parse().ok()?])
 }
 
 /// The dates of all excerpts, each once. A long table repeats its dates.
