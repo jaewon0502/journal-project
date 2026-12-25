@@ -64,7 +64,7 @@ test('어느 스크립트가 빠져도 알리고, 화면이 일부만 작동할 
     assert.equal(w.document.getElementById('article').value, '예산은 3억 원이다.', name);
   }
   // The list is made without some files and not without others, so neither the notice nor the manual may promise one of them.
-  assert.ok(listed.includes('evidence-trend.js') && !listed.includes('journal-core.js'), listed.join());
+  assert.ok(listed.includes('field-citation.js') && !listed.includes('journal-core.js'), listed.join());
 });
 
 test('잘린 파일이 있어도 알리고, 단추를 눌러도 붙여 넣은 글이 남는다', async t => {

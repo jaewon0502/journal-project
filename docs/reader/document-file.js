@@ -26,6 +26,30 @@
     });
   }
 
+  // The text of a file and the encoding that it was read with. UTF-8 comes first. Every try is
+  // strict, so a file that fits none of them is refused.
+  function decode(bytes, name) {
+    const read = label => {
+      try {
+        const decoder = new TextDecoder(label, {fatal:true});
+        return {raw:decoder.decode(bytes), encoding:decoder.encoding};
+      } catch { return null; }
+    };
+    const start = new Uint8Array(bytes).subarray(0, 4096), others = [];
+    if (!MEASURED && !/\.json$/iu.test(name)) {
+      const mark = {'255,254':'utf-16le', '254,255':'utf-16be'}[start.subarray(0, 2).join()];
+      const head = /\.html?$/iu.test(name) && String.fromCharCode(...start).match(/<meta[^>]*?\bcharset\s*=\s*["']?\s*([\w:.-]+)/iu)?.[1];
+      others.push(...(mark ? [mark] : [head || 'euc-kr', 'euc-kr']));
+      // Every file fits a Latin encoding, and Korean pages are often labelled with one by mistake.
+      if (/^(?:iso-?8859|latin|windows-125|us-ascii)/iu.test(others[0])) others.reverse();
+    }
+    for (const label of ['utf-8', ...others]) {
+      const text = read(label);
+      if (text && (label === 'utf-8' || !/[\u0000-\u0008\u000e-\u0019\u001b-\u001f\u007f-\u009f]/u.test(text.raw))) return text;
+    }
+    throw new Error('파일을 UTF-8로 저장한 뒤 다시 선택하세요.');
+  }
+
   const line = value => typeof value === 'string' && !/\p{Cc}/u.test(value);
   const areNotes = notes => Array.isArray(notes) && notes.every(note => line(note) && note.trim());
   // A direction override in one of these would print the rest of the status, cautions included, backwards.
@@ -142,10 +166,7 @@
     sourceInput.value = '';
     try {
       if (/\.html?$/iu.test(file.name) && file.size > 16 * 1024 * 1024) throw new Error('16 MB 이하의 HTML 파일을 선택하거나 본문을 직접 붙여넣으세요.');
-      const bytes = await readBytes(file);
-      let raw;
-      try { raw = new TextDecoder('utf-8', {fatal:true}).decode(bytes); }
-      catch { throw new Error('파일을 UTF-8로 저장한 뒤 다시 선택하세요.'); }
+      const {raw, encoding} = decode(await readBytes(file), file.name);
       const source = parseSource(file.name, raw);
       if (request !== sourceRequest) return;
       // Textarea values use LF even when a TXT or a JSON page contains CRLF.
@@ -179,6 +200,7 @@
         if (web.notes) details.push(...web.notes);
         status.textContent += ' ' + details.join(' · ');
       }
+      if (encoding !== 'utf-8') status.textContent += ' UTF-8 파일이 아니어서 ' + encoding.toUpperCase() + '로 읽었습니다. 글자가 깨져 보이면 원본을 UTF-8로 저장해 다시 여세요.';
     } catch (error) {
       if (request === sourceRequest) status.textContent = error.message;
     }

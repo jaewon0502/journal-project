@@ -108,7 +108,8 @@ test('한 번에 건너뛰면 접힌 채로 저장되고, 다시 열면 적어 �
   const summary = p.el('missing-views').querySelector('summary');
   assert.equal(p.el('missing-views').open, false);
   assert.match(summary.textContent, /건너뜀/);
-  assert.equal(p.doc.activeElement, summary);
+  // The sentences are next.
+  assert.equal(p.doc.activeElement, p.el('row-heading'));
   assert.deepEqual(p.shown(), ['빠진 관점 · 건너뜀']);
 
   const restored = open(t);
@@ -163,10 +164,10 @@ test('독립 평가용 파일과 수정본, 블라인드 배포본에는 답이 
     for (const answer of Object.values(answers)) assert.ok(!text.includes(answer));
   };
   clean(await p.file('save-review-input'));
-  assert.equal(p.filename(), 'journal-independent-review.json');
+  assert.match(p.filename(), /_독립평가용\.json$/);
   p.el('revision-choices').querySelector('input').click();
   const revision = await p.file('download-revision');
-  assert.equal(p.filename(), 'journal-revision-draft.json');
+  assert.match(p.filename(), /_수정본\.json$/);
   clean(revision);
   const work = await p.work();
   assert.ok(work.missingViews);

@@ -16,6 +16,8 @@
     prepare,
     // Rust has no clock in the page.
     decide: (row, decision, sources = []) => call('decide', row, decision, sources, Date.now()),
+    // The field of a decision that `decide` refuses, by its name, or null.
+    refusedField: (row, decision, sources = []) => call('refusedField', row, decision, sources),
     // Sign the verdict of a row again for the present source list. Only the editor asks for this.
     signAgain: (row, sources = []) => api.decide(row, row.receipt, sources),
     // The sources behind the mark sourcesChanged of a row: {cited, uncited, added}, or null.
@@ -31,6 +33,8 @@
       {title:source.title, locator:source.locator, version:source.version, excerpt:source.excerpt}),
     sourceTarget: ({url, originUrl, pdfPage}) => call('sourceTarget', {url, originUrl, pdfPage}),
     validatePdfBinding: (hash, page) => hash === undefined ? undefined : call('validatePdfBinding', hash, page),
+    // The address without its token or signature, or null when it has none.
+    withoutAccess: url => call('withoutAccess', url),
     isMock: source => call('isMock', {url:source?.url, originUrl:source?.originUrl}),
     pdfPageInLocator: (locator, page) => call('pdfPageInLocator', locator, String(page)),
     // Advice beside a row, in UTF-16 offsets. It never changes a verdict.

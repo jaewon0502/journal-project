@@ -43,7 +43,7 @@ test('전한 말을 사실로 고르면 안내와 별도 자료, 확인란이 �
   assert.equal(p.el('reported-checked').validity.valueMissing, true);
   p.click('reported-checked'); p.click('acknowledged');
   p.el('decision-form').requestSubmit();
-  assert.equal(p.text('review-status'), other);
+  assert.equal(p.text('decision-status'), other);
   p.boxes('content-sources')[1].focus();
   p.tick('content-sources', 'table');
   assert.equal(p.doc.activeElement, p.boxes('content-sources')[1]);
@@ -120,7 +120,8 @@ test('사실과 평가가 섞인 말은 절 전체를 옮기고, 기록이 거�
   const p = await page(t, both);
   assert.ok(p.choices().includes('mixed'));
   p.judge({status:'mixed', sources:['minutes'], contentSources:['table'], 'fact-span':'420명', 'opinion-span':'의회는 무책임하다', 'reported-checked':true});
-  assert.match(p.text('review-status'), /구절을 끝까지 옮겨 적으세요/);
+  assert.match(p.text('decision-status'), /구절을 끝까지 옮겨 적으세요/);
+  assert.equal(p.doc.activeElement, p.el('fact-span'));
   p.set('fact-span', '지난달 신청자는 420명이었고');
   p.click('reported-checked'); p.click('acknowledged');
   p.el('decision-form').requestSubmit();
