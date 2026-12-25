@@ -3,9 +3,11 @@
 use super::index::IndexedSource;
 use super::says_when_or_which;
 use crate::period::Period;
+use crate::segments::subjects_of;
 use crate::source::Source;
 use crate::study;
 use crate::terms::{Terms, Wanted, has_digit, terms};
+use crate::wording::{PAST, is_office, keeps_records};
 use journal_source::fiscal::{self, Clause, Stage};
 use journal_source::js::{is_space, trim, unique};
 use journal_source::names::Name;
@@ -38,11 +40,12 @@ fn states_rate(text: &str) -> bool {
 }
 
 /// Whether a text gives a rate that is not reached yet: 집행률 목표 90%, 집행률은 90%로 예상된다. Not
-/// 집행률은 88.2%로 목표치를 밑돌았다.
+/// 집행률은 88.2%로 목표치를 밑돌았다 or 집행률은 당초 계획을 웃도는 91.3%다.
 fn plans(text: &str) -> bool {
     const PLAN: &str = "(?:목표|계획|예정|예상|전망)";
+    const COMPARED: &str = "치?(?:[을를에]|보다)";
     re!(format!(
-        r"{PLAN}\s*집행\s*[률율]|집행\s*[률율][^\d]{{0,20}}{PLAN}|[%％][를로에]?\s*(?:(?:이를|달할|될)\s+)?(?:계획|예정|예상|전망|목표로)"
+        r"{PLAN}\s*집행\s*[률율]|집행\s*[률율]\s*{PLAN}|집행\s*[률율][^\d]{{0,20}}{PLAN}(?!{COMPARED})|[%％][를로에]?\s*(?:(?:이를|달할|될)\s+)?(?:목표로|(?:계획|예정|예상|전망)(?!{COMPARED}))"
     ))
     .test(text)
 }
@@ -149,16 +152,103 @@ fn names_project(compact: &str, projects: &[String]) -> bool {
     projects.iter().any(|project| project.split(' ').all(|part| compact.contains(part)))
 }
 
+/// How a claim names the budget of its execution rate.
+struct RateNames {
+    /// The part of the text that can hold the name of a project.
+    naming: String,
+    /// The words before 집행률.
+    before: Terms,
+    /// The words after 집행률 that name the budget: 91.3%로 하늬시가 가장 높았다. There are none when a name
+    /// stands before it. Then they tell of the rate (전년보다 오른 91.3%, 91.3%로 도내 1위를 차지했다) or of
+    /// something else (불용액은 312억원이었다).
+    after: Vec<String>,
+    time: RateTime,
+}
+
+impl RateNames {
+    fn read(text: &str) -> Option<Self> {
+        let rate = re!(r"집행\s*[률율](?:은|는|이|가|도|의)?").exec(text)?;
+        let (opening, tail) = (&text[..rate.start()], rate.rest());
+        let is_name =
+            |word: &str| is_office(word) || keeps_records(word) || Name::of(word, &[text]).is_some();
+        let figure = re!(r"\d\s*(?:[%％]|퍼센트)(?!\s*(?:포인트|p))").exec(tail);
+        let (describing, behind) = tail.split_at(figure.map_or(0, |figure| figure.end()));
+        // Not the next clause: 91.3%였고 불용액은 312억원이었다.
+        let next =
+            re!(format!(r"^[,，]|(?:[{}](?:고|으며|지만|으나)|이고|이며)[,，]?\s", *PAST)).exec(behind);
+        let behind = &behind[..next.map_or(behind.len(), |next| next.start())];
+        // The rate of one among others: 정부 예산 집행률은 91.3%로 하늬부가 가장 높았다, 정부 예산 집행률이 가장
+        // 높은 곳은 하늬부로 91.3%였다.
+        let best = re!(r"([가-힣]+)[이가]\s+(?:가장|제일|최고|최저|1위)").exec(behind);
+        let one_of_them = best.and_then(|best| best.get(1)).is_some_and(is_name)
+            || re!(r"^\s*(?:가장|제일)\s+[가-힣]+은\s+[가-힣]+[은이]\s").test(tail);
+        // The time of the rate stands before it, too: 2025년 집행률은 지난해 88%에서 91.3%로 올랐다.
+        let (own, whole) = (RateTime::read(opening), RateTime::read(text));
+        let years = if own.years.is_empty() { whole.years } else { own.years };
+        let time = RateTime { years, half: own.half.or(whole.half) };
+        if let Some(before) = named_before(opening, is_name).filter(|_| !one_of_them) {
+            return Some(Self { before: terms(&before, false), naming: before, after: vec![], time });
+        }
+        // Without a subject the words behind the figure tell of the rate, but an office is a name:
+        // 91.3%로 하늬시에서 가장 높았다.
+        let mut after = terms(&subjects_of(describing).join(" "), false).ordered;
+        after.extend(terms(describing, false).ordered.into_iter().filter(|word| is_office(word)));
+        let all = !subjects_of(behind).is_empty();
+        after.extend(terms(behind, false).ordered.into_iter().filter(|word| all || is_office(word)));
+        if after.iter().any(|word| is_office(word)) {
+            after.retain(|word| !["곳은", "곳이"].contains(&word.as_str()));
+        }
+        Some(Self { before: terms(opening, false), naming: text.to_owned(), after, time })
+    }
+
+    fn asks_for(&self, word: &str) -> bool {
+        const OTHERS: [&str; 7] = ["전체", "평균", "퍼센트", "가장", "말까지", "보면", "결과"];
+        !word.ends_with('다')
+            && !OTHERS.contains(&word)
+            && (self.before.has(word) || self.after.iter().any(|named| named == word))
+    }
+}
+
+/// The words before 집행률 that name an office or a project, from the first name on: 하늬시의 예산 in
+/// 9월 말까지 하늬시의 예산 집행률. A lead such as 시의회 자료를 보면 or 감사원 감사 결과 leaves only its places.
+fn named_before(opening: &str, is_name: impl Fn(&str) -> bool) -> Option<String> {
+    let lead = re!(r"^.*\s(?:(?:살펴)?보면|따르면|의하면|결과)[,，]?\s").exec(opening);
+    let (lead, rest) = opening.split_at(lead.map_or(0, |lead| lead.end()));
+    let lead = terms(lead, false).ordered;
+    let is_place = |word: &str| is_office(word) && word.ends_with(['시', '군', '구', '도']);
+    let places = lead.iter().map(String::as_str).filter(|word| is_place(word));
+    let rest: Vec<_> = rest.split_whitespace().collect();
+    let first = if fiscal::project_forms(&rest.join(" "), |_| None).is_empty() {
+        rest.iter().position(|word| terms(word, false).ordered.iter().any(|word| is_name(word)))
+    } else {
+        Some(0)
+    };
+    let first = first.map(|first| {
+        // The books of 여수시 do not name its province, so 전남 여수시 asks for 여수시 alone. These three
+        // names are each that of two places.
+        let next = rest.get(first + 1).map(|word| terms(word, false).ordered).unwrap_or_default();
+        let clear =
+            |word: &String| is_place(word) && !["고성군", "강서구", "광주시"].contains(&word.as_str());
+        if next.first().is_some_and(clear) && is_name(rest[first]) {
+            return first + 1;
+        }
+        // 경기 광주시, but not 경기 침체로 하늬시의.
+        first - usize::from(first > 0 && rest[first - 1] == "경기")
+    });
+    let named: Vec<_> = places.chain(rest[first.unwrap_or(0)..].iter().copied()).collect();
+    (first.is_some() || lead.iter().any(|word| is_place(word))).then(|| named.join(" "))
+}
+
 impl<'c> BudgetQuestion<'c> {
     /// `None` when the text does not ask about a budget stage.
     pub fn read(text: &str, claim: &'c Terms) -> Option<Self> {
-        let rate = !study::is_measured() && re!(r"집행\s*[률율]").test(text);
-        let stage = if rate { Stage::ExecutionRate } else { fiscal::request(text)? };
-        let projects = fiscal::project_forms(text, |word| Name::of(word, &[text]));
+        let rate = if study::is_measured() { None } else { RateNames::read(text) };
+        let stage = if rate.is_some() { Stage::ExecutionRate } else { fiscal::request(text)? };
+        let named = rate.as_ref().map_or(text, |rate| rate.naming.as_str());
+        let projects = fiscal::project_forms(named, |word| Name::of(word, &[text]));
         let mut subject = if projects.is_empty() { subject_words(claim) } else { vec![] };
-        if rate {
-            // The verb after the figure names nothing: 88.2%였다. Neither does 전체 집행률.
-            subject.retain(|wanted| !wanted.word.ends_with('다') && !["전체", "평균"].contains(&wanted.word));
+        if let Some(rate) = &rate {
+            subject.retain(|wanted| rate.asks_for(wanted.word));
         }
         let wants_amount =
             study::is_measured() || states_amount(text, "") || re!(r"얼마|금액|규모").test(text);
@@ -166,7 +256,7 @@ impl<'c> BudgetQuestion<'c> {
             stage,
             wants_amount,
             period: Period::fiscal(text),
-            rate_time: RateTime::read(text),
+            rate_time: rate.map_or_else(|| RateTime::read(text), |rate| rate.time),
             planned: plans(text),
             projects,
             subject,

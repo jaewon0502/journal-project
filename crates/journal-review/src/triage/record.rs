@@ -8,29 +8,34 @@ use journal_source::re;
 
 /// Whether the record that the text names is the source of the fact itself, so that the fact needs no
 /// second source. What a person, a spokesman or an agency says does need one (통계청에 따르면), and so
-/// do figures that anybody else than an office puts out (시장 측 통계, 상인회 통계). The rest of the
-/// text must report no speech of its own.
+/// do figures that anybody else than an office puts out (시장 측 통계, 상인회 통계), and a survey of
+/// which nobody is named as the maker (여론조사에 따르면). The rest of the text must report no speech
+/// of its own.
 pub(crate) fn cites_a_record(text: &str) -> bool {
     // The figures and minutes that anybody can put out, and the texts that only an authority can
     // make or that a firm must file.
     const ISSUED: &str = r"통계|동향|(?:실태|여론|설문|통계|인식|만족도|전수|총|사회|동향|인구|복지|노동력|영양)\s?조사|결산서|회의록";
+    // 전자공시시스템(DART), 전자공시 시스템, 국가통계포털(코시스). Not 조례(안).
+    const SYSTEM: &str = r"(?:\s?(?:정보)?(?:시스템|포털))?(?:\((?:[A-Za-z]+|다트|코시스)\))?";
     const OFFICIAL: &str = r"법률?|시행령|시행규칙|조례|판결문|공시";
     if study::is_measured() {
         return false;
     }
     let opening = re!(format!(
-        r#"^((?:[^\s“”",，]+\s+){{0,7}}?)([^\s“”",，]*?)(?:({ISSUED})|({OFFICIAL}))(?:\s?(?:자료|결과))?(?:[’'」』]?\s*제?\d+조(?:의\s*\d+)?(?:\s*제?\d+항)?)?[’'」』]?에\s*(?:따르면|의하면)[,，]?\s+"#
+        r#"^((?:[^\s“”",，]+\s+){{0,7}}?)([^\s“”",，]*?)(?:({ISSUED})|({OFFICIAL})){SYSTEM}(?:\s?(?:자료|결과))?(?:[’'」』]?\s*제?\d+조(?:의\s*\d+)?(?:\s*제?\d+항)?)?[’'」』]?에\s*(?:따르면|의하면)[,，]?\s+"#
     ));
     let Some(found) = opening.exec(text) else { return false };
     let [before, name] = [1, 2].map(|group| found.get(group).unwrap_or_default());
     // 통계청이 발표한 고용동향: an office can publish the record, and a person only cites it.
     let published = |subject: &String| keeps_records(without_particle(subject));
+    // Anybody can make such a survey. 가계동향조사 and 총조사 are names of public ones.
+    let survey = re!(r"^(?:실태|여론|설문|인식|만족도|전수)");
     let known = match found.get(4) {
         Some(record) => {
             !names_no_record(&format!("{before}{name}{record}"))
                 && !re!(r"(?:측|의원실|캠프)(?:의|\s|$)").test(before)
         }
-        None => comes_from_an_office(before, name),
+        None => comes_from_an_office(before, name, found.get(3).is_some_and(|record| survey.test(record))),
     };
     known
         && subjects_of(before).iter().all(published)
@@ -50,23 +55,33 @@ fn names_no_record(words: &str) -> bool {
     .test(words)
 }
 
+/// Whether a noun names a public body whose figures are a record. Most banks, associations and
+/// institutes are private or belong to a party or a firm.
+fn is_public(noun: &str) -> bool {
+    keeps_records(noun) && !re!("(?:(?<!^한국)은행|협회|협의회|중앙회|연구원|연구소|재단)$").test(noun)
+}
+
 /// Whether the words before a statistic leave no doubt that an office made it. `name` is the first
 /// part of the last word: 소비자물가 in 소비자물가동향.
 ///
-/// Without any name (통계에 따르면, 지난 1일 나온 고용동향에 따르면) it is taken for a public one. After the
-/// office only words for a side or a group count, because the others tell what was measured: 하늬시
-/// 주민 만족도 조사. Any other first word can be a body of its own: 하늬포럼 설문조사.
-fn comes_from_an_office(before: &str, name: &str) -> bool {
+/// Without any name (통계에 따르면, 지난 1일 나온 고용동향에 따르면) it is taken for a public one, but not
+/// a `survey`. After the office only words for a side or a group count, because the others tell what
+/// was measured: 하늬시 주민 만족도 조사, 금융감독원 저축은행 통계. Any other first word can be a body of
+/// its own: 하늬포럼 설문조사.
+fn comes_from_an_office(before: &str, name: &str, survey: bool) -> bool {
     let when = re!(
         r"^(?:제?\d.*|지난|지난해|올해|작년|지난달|이달|최근|이번|[연월주]간|국가|전국|공식|본회의|임시회|정례회|나온|(?:실시|발표|공개|집계|작성)(?:한|된))$"
     );
     let side = re!(
-        r"(?:측|의원실|캠프|(?<!^사)회|노조|(?<!사)업체|회사|단체|조합|연대|연합|모임|포럼|자체|내부|의원|위원장|장관|군수|구청장|교육감|대표|후보)$|^시장$"
+        r"(?:(?<![관예계실])측|의원실|캠프|(?<!^사)회|노조|(?<!사)업체|회사|단체|조합|연대|연합|모임|포럼|자체|내부|의원|위원장|장관|군수|구청장|교육감|대표|후보)$|^시장$"
     );
     let mut words = before.split_whitespace().filter(|word| !when.test(word)).map(without_particle);
-    let office = words.next();
-    office.is_none_or(keeps_records)
-        && words.chain([name]).all(|word| keeps_records(word) || !side.test(word))
+    let of_a_side = |word: &str| !is_public(word) && side.test(word);
+    let Some(office) = words.next() else {
+        // 하늬은행통계 is that of a bank.
+        return !survey && !of_a_side(name) && (is_public(name) || !keeps_records(name));
+    };
+    is_public(office) && !words.chain([name]).any(of_a_side)
 }
 
 #[cfg(test)]
@@ -81,7 +96,22 @@ mod tests {
             "9월 소비자물가동향",
             "통계청이 지난 4일 발표한 고용동향",
             "지난 1일 나온 고용동향",
-            "지난해 실시한 실태조사",
+            "하늬군이 지난해 실시한 실태조사",
+            "하늬시 설문조사",
+            "국가통계포털",
+            "통계청 국가통계포털(KOSIS)",
+            "한국은행 경제통계시스템(ECOS)",
+            "금융감독원 전자공시시스템",
+            "금융감독원 전자공시시스템(DART)",
+            "한국은행 통계",
+            "기상청 관측 통계",
+            "금융감독원 저축은행 통계",
+            "금융감독원 국내은행 통계",
+            "한국은행 예금은행 통계",
+            "통계청이 발표한 연구소 통계",
+            "금융감독원 전자공시시스템(다트)",
+            "금융감독원 전자공시 시스템",
+            "통계청 국가통계포털(코시스)",
             "통계청 가계동향조사",
             "통계청 경제활동인구조사",
             "가계금융복지조사",
@@ -130,6 +160,21 @@ mod tests {
             "상인회에서 발표한 통계",
             "한 통계",
             "노조 설문조사",
+            "여론조사",
+            "최근 여론조사",
+            "지난달 실시된 설문조사",
+            "지난해 실시한 실태조사",
+            "하늬연구원 여론조사",
+            "하늬은행 주택가격동향",
+            "하늬은행통계",
+            "하늬은행 예금 통계",
+            "조례(안)",
+            "하늬경제연구소 통계",
+            "하늬프랜차이즈산업협회 통계",
+            "하늬시 의사협회 통계",
+            "하늬소비자단체협의회 통계",
+            "하늬복지재단이 공개한 실태조사",
+            "상인회 통계시스템",
             "하늬포럼 설문조사",
             "이사회 회의록",
             "변호인 측 판결문",
