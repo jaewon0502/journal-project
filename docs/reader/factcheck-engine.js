@@ -21,7 +21,10 @@
     // The sources behind the mark sourcesChanged of a row: {cited, uncited, added}, or null.
     markedSources: (article, sources, row) => call('markedSources', article, sources, row),
     // Whether a fact or a mixed verdict on this text needs reportedFactChecked and contentSourceIds.
+    // 군 통계에 따르면 … does not: that record is the source of the fact itself.
     reportsSpeech: text => call('reportsSpeech', text),
+    // Whether a verdict on this text can hold contentSourceIds without needing them, as older ones do.
+    citesRecord: text => call('citesRecord', text),
     // A warning about a content source that tells the speech again, or may do so, or null.
     retoldSpeechCaution: source => call('retoldSpeechCaution', source.excerpt),
     // Whether a fact or a mixed verdict on speech with this content source needs contentRecordChecked.
@@ -38,6 +41,8 @@
     // The date of the article tells which years 지난해 and 올해 are. The call without it stays the same.
     numberCheck: (sentence, excerpts = [], articleDate) =>
       call('numberCheck', sentence, excerpts, ...(articleDate ? [articleDate] : [])),
+    // Quotations that a transcript among the excerpts gives to another speaker: [{start, end, text, label}].
+    otherSpeakers: (sentence, excerpts = []) => call('otherSpeakers', sentence, excerpts),
     // The year of a date such as '2026-05-04 지면 12면', or null.
     articleYear: date => call('articleYear', date),
     sameSourceDocument: (sources, a, b) => call('sameSourceDocument', sources, a, b),

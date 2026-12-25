@@ -1,12 +1,14 @@
 //! Splits an article into review units: one sentence, or one quotation with its speaker.
 
 mod clauses;
+mod quoted;
 
 use crate::study::is_measured;
 use clauses::split_reported_clauses;
 pub(crate) use clauses::subjects_of;
 use journal_source::js::{Re, is_invisible, is_space, trim, trim_start};
 use journal_source::re;
+pub(crate) use quoted::open_quotations;
 use std::ops::Range;
 
 /// The quotation marks that are open at one point of a text.

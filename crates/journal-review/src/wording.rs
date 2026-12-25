@@ -90,6 +90,15 @@ pub(crate) fn is_office(noun: &str) -> bool {
             .test(noun)
 }
 
+/// Whether a noun names an office or another body that keeps records: 국토교통부, 한국은행, 통계청.
+pub(crate) fn keeps_records(noun: &str) -> bool {
+    is_office(noun)
+        || re!(
+            r"(?:(?:재정|교통|안전|자원|통신|관광|식품|수산|기업|가족)부|은행|감독원|거래소|부동산원|연구원|연구소|개발원|진흥원|정보원|공단|공사|재단|협회|중앙회)$"
+        )
+        .test(noun)
+}
+
 /// Whether an unproven allegation is what the text states, and not a word beside the statement:
 /// 의심 신고 11건을 접수했다, 횡령 혐의로 송치했다.
 pub(crate) fn alleges(text: &str) -> bool {
