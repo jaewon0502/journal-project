@@ -35,7 +35,12 @@ pub(super) fn tells_of_a_crime(text: &str) -> bool {
     let past = re!(format!(r"[{}](?:다|습니다)[^가-힣]*$", *PAST));
     // 음주운전을 한 40명을 적발했다 counts what an office found.
     let counted = re!(r"(?:적발|단속)(?:했|됐|하|되)");
-    !counted.test(text) && (done.test(text) || described.test(text) && past.test(text))
+    // 개정안은 금품을 받은 조합장의 직무를 정지하도록 했다: a law names a kind of deed and accuses nobody.
+    let of_a_law = re!(
+        r"(?:(?<![불위방편])법안?|법률|개정안|제정안|조례안?|시행령|규칙)(?:[은는이가을를에]|에는|에서는)?(?![가-힣])|도록\s?(?:했|하였|한다|규정)"
+    );
+    let told = described.test(text) && past.test(text) && !of_a_law.test(text);
+    !counted.test(text) && (done.test(text) || told)
 }
 
 /// The hints on claims of the article. `reports` tells that the claim is somebody's speech: then the
@@ -174,6 +179,9 @@ mod tests {
             "그가 빼돌린 공이 골문으로 들어갔다.",
             "선수가 뒤로 빼돌린 볼을 동료가 찼다.",
             "가드는 수비수 앞에서 공만 살짝 빼돌렸다.",
+            "개정안은 금품을 받은 조합장의 직무를 정지하도록 했다.",
+            "시의회는 성추행한 의원을 제명할 수 있도록 조례를 고쳤다.",
+            "국회는 아동을 성폭행한 범죄자의 형량을 높이는 법안을 통과시켰다.",
             "대통령은 관세 25%를 물리겠다고 협박했다.",
             "그 나라는 핵무기로 이웃 나라를 협박했다.",
         ] {

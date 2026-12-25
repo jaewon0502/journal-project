@@ -1761,6 +1761,31 @@ fn a_row_under_a_merged_cell_bears_its_label() {
     ]);
 }
 
+/// A match record prints the final score and the goals, not the score at half time.
+#[test]
+fn a_score_in_the_middle_of_a_game_has_no_note() {
+    let record = "해온 유나이티드 1 : 2 수림 FC\n전반 23분 김태오(수림) 득점\n후반 11분 이선우(해온) 득점";
+    expect(&[
+        ("수림은 전반을 1-0으로 앞선 채 마쳤다.", record, ""),
+        ("1-0으로 앞서던 수림은 후반 11분 동점골을 내줬다.", record, ""),
+        ("양 팀은 전반을 3-3으로 마쳤다.", record, ""),
+        ("청운건설은 4세트에서 20-24로 뒤졌지만 승부를 뒤집었다.", "세트별 점수 27-25, 21-25", ""),
+        ("수림은 해온을 2-1로 이겼다.", record, ""),
+        ("수림은 해온을 3-1로 이겼다.", record, "3-1:missing"),
+        ("경기는 수림의 3-1 승리로 끝났다.", record, "3-1:missing"),
+    ]);
+}
+
+/// The change on the month and the change on the year make no sum.
+#[test]
+fn rates_with_different_bases_are_not_added() {
+    let line = "생활물가지수는 전월대비 0.3% 하락, 전년동월대비 2.6% 상승";
+    expect(&[
+        ("생활물가지수는 2.9% 올라 전체 물가 상승률을 웃돌았다.", line, "2.9%:missing"),
+        ("생활물가지수는 2.6% 올랐다.", line, ""),
+    ]);
+}
+
 /// Minutes count the voters, 23인, and an article counts their votes, 23표.
 #[test]
 fn a_vote_is_one_voter() {

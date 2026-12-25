@@ -519,6 +519,18 @@ impl<'q> NamedSpeaker<'q> {
         person(only).map(|Person { name, role }| Self { name, role, phrase: only.all() })
     }
 
+    /// Whether a turn names this official: 김민정 의원님, 김 의원님. One person is 의원 and 위원.
+    fn is_named_in(&self, text: &str) -> bool {
+        let Some(family) = self.name.chars().next() else { return false };
+        let title = self.role.char_indices().nth_back(1).map_or(self.role, |(at, _)| &self.role[at..]);
+        let titles: &[&str] =
+            if ["위원", "의원"].contains(&title) { &["위원", "의원"] } else { &[title] };
+        let short = |title: &&str| {
+            text.contains(&format!("{family} {title}")) || text.contains(&format!("{family}{title}"))
+        };
+        js::length(self.name) > 1 && text.contains(self.name) || titles.iter().any(short)
+    }
+
     /// Whether the words beside the speaker can mean the person of the turn, by the name, the office
     /// or only the title: 문화체육국의 보고대로, 과장의 말을 빌려. Not 위원회에서.
     fn names_beside(&self, turn: &Person, words: &str) -> bool {
@@ -584,13 +596,27 @@ struct Told<'t> {
     label: &'t str,
     text: String,
     compact: String,
+    /// The first line with words and the lines that go on with its sentence. Only these are certainly
+    /// those of the speaker: a line below can begin with a label that this reader does not know, such as
+    /// 답) or 이상호(농정과장):.
+    first: String,
 }
 
 impl<'t> Record<'t> {
     pub fn read(source: &'t str) -> Self {
         let told = |turn: Turn<'t>| {
             let text = turn.lines.iter().map(|line| line.body).collect::<Vec<_>>().join(" ");
-            Told { speaker: turn.speaker, label: turn.label, compact: compact(&text), text }
+            let mut first = String::new();
+            let mut goes_on = true;
+            for line in &turn.lines {
+                let label = re!(r"^.{0,30}[:：)）=]|^(?:문|답|[QA])[\s.]|^[→⇒☞▲△▶▷•·-]").test(line.body);
+                if !goes_on || !first.is_empty() && label {
+                    break;
+                }
+                first += &compact(line.body);
+                goes_on = !re!(r#"[.!?。…]["'”’)]?$"#).test(line.body);
+            }
+            Told { speaker: turn.speaker, label: turn.label, compact: compact(&text), first, text }
         };
         let turns = read_turns(&lines(source), true).into_iter().map(told).collect();
         Self { compact: compact(source), turns }
@@ -615,6 +641,10 @@ impl<'t> Record<'t> {
             unread = unread.saturating_sub(here);
             if here == 0 {
                 continue;
+            }
+            // 김민정 의원님께서 …고 이렇게 말씀하셨는데: the turn passes on the words of the named speaker.
+            if here > times(&turn.first) || speaker.is_named_in(&turn.text) {
+                return Voice::Unclear;
             }
             match states(&turn.text, &phrase) {
                 Some(true) if speaker.differs(&turn.speaker, around, known) => {
@@ -1047,6 +1077,30 @@ mod tests {
         ] {
             let source = format!("{source}\n{own}");
             assert_eq!(ask(&source, "한서진 군수는", phrase), Some(Voice::Unclear), "{own}");
+        }
+        // A line below with a label that nobody knows here is not that of the member above.
+        let asked = "김민정 의원: 대책은 있습니까?\n";
+        for answer in [
+            "이 과장: 내년에 읍면별 전수조사를 하겠습니다.",
+            "이상호(농정과장): 내년에 읍면별 전수조사를 하겠습니다.",
+            "농정과 이상호 과장: 내년에 읍면별 전수조사를 하겠습니다.",
+            "답) 내년에 읍면별 전수조사를 하겠습니다.",
+            "A. 내년에 읍면별 전수조사를 하겠습니다.",
+            "→ 내년에 읍면별 전수조사를 하겠습니다.",
+            "내년에 읍면별 전수조사를 하겠습니다.",
+        ] {
+            let source = format!("{asked}{answer}");
+            let told = ask(&source, "이상호 농정과장은", "내년에 읍면별 전수조사를 하겠다");
+            assert_eq!(told, Some(Voice::Unclear), "{answer}");
+        }
+        // The turn says itself whose words it passes on.
+        for passed_on in [
+            "김민정 의원님께서 읍면별 전수조사가 필요하다 이렇게 말씀하셨는데 그 말씀에 공감합니다.",
+            "김 의원님 의견은 읍면별 전수조사가 필요하다는 것입니다.",
+        ] {
+            let source = format!("○농정과장 이상호  {passed_on}");
+            let told = ask(&source, "김민정 의원은", "읍면별 전수조사가 필요하다");
+            assert_eq!(told, Some(Voice::Unclear), "{passed_on}");
         }
         // An excerpt that somebody typed, and one without turns.
         let typed = "기획실장 오민재: 내년 예산은 줄이지 않겠습니다.";

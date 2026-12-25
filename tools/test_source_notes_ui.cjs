@@ -142,6 +142,13 @@ test('사실 확인을 고를 수 없으면 까닭과 고를 판단을 한 줄�
     assert.ok(named.every(option => !option.disabled), text);
     assert.ok(p.el('verdict').getAttribute('aria-describedby').split(' ').includes('no-fact'));
   }
+  // The marks hold a title here, so the line does not speak of reported words.
+  for (const text of ['정부는 24일 ‘2027년 경제정책방향’을 발표했다.', '한국은행은 25일 ‘12월 금융안정보고서’를 발표했다.']) {
+    p.start(text);
+    assert.deepEqual([p.choices().includes('fact'), p.el('no-fact').hidden], [false, true], text);
+  }
+  p.start('시장은 ‘안전 대책’을 내겠다고 발표했다.');
+  assert.match(p.text('no-fact'), /전한 말을/);
   // Nobody says anything in this sentence, so the line also has a way on for a checked part.
   p.start('의혹이 제기된 공사는 2023년에 끝났다.');
   assert.match(p.text('no-fact'), /‘일부 사실만 확인 · 나머지 보류’를 고르세요/);
@@ -304,6 +311,9 @@ test('토큰이나 서명이 든 주소는 등록할 때와 내보내기 전에 
     const text = await p.file(button);
     assert.ok(text.includes('\nhttps://bucket.example/list.pdf?id=3 (접속용 토큰이나 서명을 뺀 주소)\n') && !text.includes('abc123'), button);
   }
+  // The address of the article is the one that the reader needs, so it stays as typed.
+  p.set('share-article-url', 'https://news.example/preview/1?token=abc');
+  assert.ok((await p.file('export-share-report')).includes('기사 원문 · https://news.example/preview/1?token=abc\n'));
   p.click('address-clean');
   assert.ok((await p.file('export-share-report')).includes('\n' + signed + '\n'));
   // The address of a viewer with the address of a file on the same site.
@@ -328,6 +338,7 @@ test('토큰이나 서명이 든 주소는 등록할 때와 내보내기 전에 
   [...p.el('source-list').querySelectorAll('button')].find(button => button.textContent === '자료 수정').click();
   p.el('address-note').querySelector('button').click();
   assert.deepEqual([p.el('source-url').value, p.el('address-note').hidden], ['https://bucket.example/list.pdf?id=3', true]);
+  assert.equal(p.text('source-status'), '');
   p.el('source-form').requestSubmit(p.el('source-save'));
   assert.ok(p.el('address-caution').hidden);
   assert.equal((await p.work()).sources[0].url, 'https://bucket.example/list.pdf?id=3');

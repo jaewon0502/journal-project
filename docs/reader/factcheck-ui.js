@@ -571,6 +571,8 @@
         if (detailsFrom?.details.every((value, i) => value === before[i])) detailsFrom = {...detailsFrom, details:documentDetails()};
         dirty = true;
         sourceDraftEdited();
+        // The last message told of the token that is out now.
+        message('source-status', '');
         byId('source-url').focus();
       })] : []));
   }
@@ -784,6 +786,8 @@
     if (first === 'mixed') return '평가하는 말이 사실과 함께 있어 문장 전체를 ‘사실 확인’으로 기록할 수 없습니다. ' + name('mixed') + '을 고르고 두 구절을 나누세요.';
     if (first === 'opinion') return '평가하는 말이 있어 ‘사실 확인’은 고를 수 없습니다. ' + name('opinion') + '을 고르세요. 확인할 사실도 있으면 ' + name('mixed') + '을 고르세요.';
     const isSpeech = engine.reportsSpeech(text);
+    // ‘2027년 경제정책방향’을 발표했다: the marks hold a title, and nobody is quoted.
+    if (isSpeech && /[”’"'」』〉》]\s?[을를](?:\s|$)/u.test(text) && !/[”’"'」』](?:이?라?[고며는]|이?라면서)|[다라냐자까](?:고|며|면서|는)(?:\s|$)/u.test(text)) return '';
     return (isSpeech ? '전한 말을 사실 하나로 떼어 읽지 못해 ' : '의혹이나 혐의를 적은 문장이라 ') +
       '‘사실 확인’은 고를 수 없습니다. 누가 그렇게 말했는지 확인했으면 ' + name(first) + '을 고르세요.' +
       (!isSpeech && allowedStatuses.includes('partial') ? ' 문장에서 확인한 사실 구절만 있으면 ' + name('partial') + '를 고르세요.' : '');
@@ -3381,7 +3385,7 @@
         try {
           const url = new URL(rawUrl);
           if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error();
-          shareHeader.push('기사 원문 · ' + printedAddress(url.href));
+          shareHeader.push('기사 원문 · ' + url.href);
         } catch (_) {
           byId('share-article-url').focus();
           return message('result-status', '계정 정보가 없는 HTTP 또는 HTTPS 기사 주소를 입력하세요.', true);

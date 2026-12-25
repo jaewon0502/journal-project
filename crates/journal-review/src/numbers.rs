@@ -109,6 +109,13 @@ pub fn article_year(date: &str) -> Option<u32> {
 /// none.
 pub(crate) fn measures(text: &str) -> bool {
     let text = parse::fold(text);
+    // 신청 기간은 30일이다 and 영업정지 15일 are lengths. 기간은 3일부터 names a day.
+    let days = re!(
+        r"(?:기간|일수|회기|정지)[은는이가을를]?\s?\d+일(?!\s?(?:부터|까지|에(?!서)|오전|오후|자))|\d일\s?(?:이내|안에)"
+    );
+    if days.test(&text) {
+        return true;
+    }
     parse::read(&text).iter().filter(|figure| source::counts(figure)).any(|figure| {
         let printed = &text[figure.range.clone()];
         let (earlier, tail) = (&text[..figure.range.start], &text[figure.range.end..]);
@@ -322,7 +329,7 @@ impl<'a> Comparison<'a> {
                 Reading::Amount(amount) => self.amount(place, figure, amount),
                 Reading::Date(date, part) => self.date(figure, date, *part),
                 Reading::Clock(minutes, certain) => self.clock(*minutes, *certain),
-                Reading::Score(goals) => self.score(*goals),
+                Reading::Score(goals) => self.score(*goals, &self.text[figure.range.end..]),
                 Reading::Label(label) => match self.label(label) {
                     // An amount that is a label too, such as 20대, needs a label that is equal.
                     None if figure.readings.len() > 1 => continue,
@@ -916,7 +923,9 @@ impl<'a> Comparison<'a> {
 
     /// Whether the two numbers of a score stand in the excerpts, whichever side comes first: in one piece, as
     /// the sum of the quarters or of two games, or apart, 해솔 3골, 가람 1골.
-    fn score(&self, goals: [u32; 2]) -> Answer {
+    /// `tail` is the text behind the score. A record prints the final score and seldom the one at half
+    /// time, so nothing is said about 전반을 1-0으로 앞선 채.
+    fn score(&self, goals: [u32; 2], tail: &str) -> Answer {
         let [a, b] = goals;
         let printed = |goal: u32| {
             let same = |reading: &Reading| match reading {
@@ -930,7 +939,11 @@ impl<'a> Comparison<'a> {
             figures.filter(|figure| figure.readings.iter().any(same)).count()
         };
         let apart = || printed(a) > usize::from(a == b) && printed(b) > 0;
-        let held = re!(r"합계|합산|통산|종합|누적").test(self.text) || self.prints_pair(goals) || apart();
+        let between = re!(r"^\s?으?로\s(?:[가-힣]+\s){0,3}?(?:앞[섰서선]|뒤[졌진지])").test(tail)
+            || re!(r"^\s?으?로\s(?:[가-힣]+\s){0,3}?(?:끝|마[쳤치친무])").test(tail)
+                && re!(r"전반|쿼터|피리어드|\d(?:세트|회)|이닝").test(self.text);
+        let held =
+            between || re!(r"합계|합산|통산|종합|누적").test(self.text) || self.prints_pair(goals) || apart();
         if held { Answer::Held } else { Answer::Unsupported(Reason::Missing) }
     }
 

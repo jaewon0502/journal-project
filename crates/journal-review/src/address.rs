@@ -116,7 +116,7 @@ fn document_params(query: &str, fragment: bool, normalize_file: NormalizeFile) -
 
 /// A token or a signature: whoever has the address can open the document with it.
 fn grants_access(key: &str) -> bool {
-    re!(r"^(?:token|access_token|signature|x-(?:amz|goog)-signature|x-amz-security-token)$", "iu").test(key)
+    re!(r"^(?:token|access_?token|signature|x-(?:amz|goog)-signature|x-amz-security-token)$", "iu").test(key)
 }
 
 /// What a signed address holds beside its signature.
@@ -407,6 +407,7 @@ mod tests {
             ),
             ("https://c.example/f?Expires=9&GoogleAccessId=k&Signature=s%2B&v=2", "https://c.example/f?v=2"),
             ("https://d.example/#access_token=abc", "https://d.example/"),
+            ("https://d.example/a?accessToken=abc&id=3&token=def", "https://d.example/a?id=3"),
             ("https://d.example/app#/view/3?token=abc&lang=ko", "https://d.example/app#/view/3?lang=ko"),
             (
                 "https://v.example/view?file=https%3A%2F%2Fa.example%2Ff.pdf%3Ftoken%3Dabc&z=1",

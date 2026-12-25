@@ -27,7 +27,10 @@ pub(crate) fn cites_a_record(text: &str) -> bool {
     let Some(found) = opening.exec(text) else { return false };
     let [before, name] = [1, 2].map(|group| found.get(group).unwrap_or_default());
     // 통계청이 발표한 고용동향: an office can publish the record, and a person only cites it.
-    let published = |subject: &String| keeps_records(without_particle(subject));
+    let published = |subject: &String| {
+        let office = without_particle(subject);
+        keeps_records(office) || is_agency(office)
+    };
     // Anybody can make such a survey. 가계동향조사 and 총조사 are names of public ones.
     let survey = re!(r"^(?:실태|여론|설문|인식|만족도|전수)");
     let known = match found.get(4) {
@@ -55,10 +58,17 @@ fn names_no_record(words: &str) -> bool {
     .test(words)
 }
 
+/// The offices whose name ends in 처. The word is also a place: 거래처, 접수처.
+fn is_agency(noun: &str) -> bool {
+    re!(r"^(?:(?:국가)?데이터처|식품의약품안전처|식약처|지식재산처|인사혁신처|법제처|(?:국회)?예산정책처)$")
+        .test(noun)
+}
+
 /// Whether a noun names a public body whose figures are a record. Most banks, associations and
 /// institutes are private or belong to a party or a firm.
 fn is_public(noun: &str) -> bool {
-    keeps_records(noun) && !re!("(?:(?<!^한국)은행|협회|협의회|중앙회|연구원|연구소|재단)$").test(noun)
+    is_agency(noun)
+        || keeps_records(noun) && !re!("(?:(?<!^한국)은행|협회|협의회|중앙회|연구원|연구소|재단)$").test(noun)
 }
 
 /// Whether the words before a statistic leave no doubt that an office made it. `name` is the first
@@ -113,6 +123,9 @@ mod tests {
             "금융감독원 전자공시 시스템",
             "통계청 국가통계포털(코시스)",
             "통계청 가계동향조사",
+            "국가데이터처 고용동향",
+            "국가데이터처가 2일 발표한 11월 소비자물가동향",
+            "국회예산정책처가 낸 통계",
             "통계청 경제활동인구조사",
             "가계금융복지조사",
             "고용노동부 사업체노동력조사",
