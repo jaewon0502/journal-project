@@ -66,6 +66,11 @@
     !parameters.has('study') && (!parameters.has('method') || parameters.get('method') === 'journal');
   // The study frame and the field study keep the steps that they were measured with.
   const measured = studyFrame || fieldHandoff;
+  // The timed studies keep the page that they were measured with.
+  if (measured) {
+    document.querySelector('.intro').after(document.getElementById('rubric-guide'));
+    for (const part of document.querySelectorAll('.steps, .steps + p')) part.remove();
+  }
   if (measured) {
     // Without WebAssembly the page has its notice, and the frame still answers the study page.
     try { engine.keepMeasuredRules(); } catch (_) {}
@@ -618,17 +623,24 @@
   function clearSourceTarget() {
     sourceForRow = null;
     byId('source-save-link').hidden = true;
+    byId('finding-for').hidden = true;
   }
   function targetSourceTo(row) {
     sourceForRow = row.articleBinding;
     const link = byId('source-save-link');
     link.textContent = (result.rows.indexOf(row) + 1) + '번 문장의 대조 자료로 추가';
     link.hidden = false;
+    // The form is long, so the sentence stays beside it.
+    byId('finding-for').hidden = measured;
+    byId('finding-title').textContent = (result.rows.indexOf(row) + 1) + '번 문장의 근거를 찾고 있습니다.';
+    byId('finding-text').textContent = row.text;
   }
+  byId('back-to-row').addEventListener('click', focusCase);
   function clearSourceForm(reuse = {}) {
     clearSourceTarget();
     suggestedLocator = '';
     offerPdfLocation(null);
+    offerParagraph('');
     sourcePdfHash = '';
     setLocationReview(false);
     editingId = null;
@@ -792,6 +804,12 @@
       '‘사실 확인’은 고를 수 없습니다. 누가 그렇게 말했는지 확인했으면 ' + name(first) + '을 고르세요.' +
       (!isSpeech && allowedStatuses.includes('partial') ? ' 문장에서 확인한 사실 구절만 있으면 ' + name('partial') + '를 고르세요.' : '');
   }
+  // Before a verdict is chosen: which one fits words that somebody else said.
+  function speechGuidance() {
+    const row = currentRow();
+    if (measured || !row?.allowedStatuses.includes('fact') || !engine.reportsSpeech(row.text)) return '';
+    return '다른 사람의 말을 전하는 문장입니다. 그렇게 말했다는 것만 확인했으면 ‘발언자·인용 내용 확인’을 고르세요. ‘사실 확인’은 말한 내용이 맞는지까지 별도 자료로 확인했을 때 고릅니다.';
+  }
   function updateGuidance() {
     const status = byId('verdict').value;
     const reported = updateReportedPart();
@@ -807,13 +825,14 @@
     byId('content-ack').textContent = contentAttestations[content] || '';
     byId('mixed-parts').hidden = !['partial', 'mixed'].includes(status);
     byId('opinion-part').hidden = status !== 'mixed';
-    byId('verdict-help').textContent = guidance[status] || '정치적 표현을 만났다면 사실 주장, 발언의 귀속, 글쓴이의 평가를 구분하세요.';
+    byId('verdict-help').textContent = guidance[status] || speechGuidance() || '정치적 표현을 만났다면 사실 주장, 발언의 귀속, 글쓴이의 평가를 구분하세요.';
     byId('ack-text').textContent = attestations[status] || '문장의 범위와 판단 이유를 확인했습니다.';
     showNumberNotes();
   }
   function showSourceChoices(row, selectedIds) {
     const area = byId('row-sources');
     area.replaceChildren();
+    byId('source-search').hidden = byId('source-search-label').hidden = !measured && !sources.length;
     if (!sources.length) area.append(node('p', '연결할 원자료를 먼저 추가하세요.', 'hint'));
     else if (row.sourceCaution) area.append(node('p', row.sourceCaution, 'callout'));
     const matches = new Map((row.sourceMatches || []).map(match => [match.id, match.reason]));
@@ -977,7 +996,7 @@
     clearRefusal();
     showTickNote();
     if (sourceForRow && sourceForRow === row?.articleBinding) targetSourceTo(row);
-    else if (sourceDraftIsDirty()) byId('source-save-link').hidden = true;
+    else if (sourceDraftIsDirty()) byId('source-save-link').hidden = byId('finding-for').hidden = true;
     else clearSourceTarget();
     updateNextSearch();
     byId('case').hidden = !row;
@@ -1201,7 +1220,8 @@
   function setViews(views) {
     for (const key of viewFields) byId('views-' + key).value = views[key];
     viewsSkipped = views.skipped;
-    byId('missing-views').open = !viewsSkipped;
+    // Answers stay in sight. Without any, the one line of the section asks, and the sentences come first.
+    byId('missing-views').open = !viewsSkipped && hasViews(views);
   }
   // The two editors of a blind review are not asked, so their files hold no answers to lose.
   // The timed studies keep the steps that they were measured with. The same goes for the date.
@@ -1217,9 +1237,11 @@
   function showViews() {
     byId('missing-views').hidden = byId('article-date-part').hidden = !asksViews();
     byId('views-state').textContent = viewsSkipped ? '· 건너뜀' : '';
+    byId('answer-views').hidden = !asksViews() || hasViews();
     showSummary();
   }
   function askViews() {
+    byId('missing-views').open = true;
     byId('missing-views').firstElementChild.focus({preventScroll:true});
     byId('missing-views').scrollIntoView?.({block:'start'});
   }
@@ -1243,6 +1265,7 @@
     if (byId('case').hidden) byId('missing-views').firstElementChild.focus();
     else focusCase();
   });
+  byId('answer-views').addEventListener('click', askViews);
   // '2, 5~7번' for the sentences 2, 5, 6 and 7.
   function rowNumbers(rows, all = result.rows) {
     const runs = [];
@@ -1503,12 +1526,24 @@
   }
   function renderArticleAssessment() {
     if (studyFrame) return;
+    showRatingPanel();
     rubricUI.render(byId('article-rubric'), result, sources, articleAssessment, value => {
       articleAssessment = value; dirty = true;
+      showRatingPanel();
       showSummary();
     }, articleAssessmentDraft, value => {
       articleAssessmentDraft = value; dirty = true;
     }, reviewAction, openConflictEvidence, quoteIn);
+  }
+  // Rating the whole article is a task of its own. It stays folded until somebody uses it, and its
+  // line keeps the count in sight. A blind review and the timed studies are there to rate.
+  let ratingUsed = null;
+  function showRatingPanel() {
+    const {accuracy, saved, stale} = rubric.evaluate(result, sources, articleAssessment);
+    const used = measured || !!blindReview || !!stale || !!saved || !!articleAssessmentDraft;
+    if (used !== ratingUsed) byId('rating-panel').open = used;
+    ratingUsed = used;
+    byId('rating-state').textContent = '· 판정 완료 ' + accuracy.reviewed + '/' + accuracy.total + (used ? '' : ' · 편향은 평가하지 않음');
   }
   function openSourceTools(find) {
     byId('sources-panel').open = true;
@@ -1527,7 +1562,7 @@
           confirm('작성 중인 원자료 초안을 ' + target + '번 문장의 대조 자료로 연결할까요? 취소하면 초안을 그대로 유지합니다.')) {
         targetSourceTo(row);
       } else {
-        byId('source-save-link').hidden = true;
+        byId('source-save-link').hidden = byId('finding-for').hidden = true;
         message('source-status', '원자료 초안을 유지했습니다. ' + target + '번 문장과 연결하지 않았습니다.');
       }
     }
@@ -1567,6 +1602,7 @@
     earlier = null;
     currentId = null;
     setViews(readViews());
+    countUnsaved(0);
     byId('article-date').value = '';
     clearSourceForm();
     // The question before another work covers a corrected preview, too.
@@ -2065,7 +2101,7 @@
       }
       if (wasLoose) recoveryMessage = ['풀어진 한글 자모를 합쳤습니다.', recoveryMessage].filter(Boolean).join(' ');
       latestImport++;
-      const first = !hasCommittedArticle, stops = article !== text && !back && keepJoined();
+      const stops = article !== text && !back && keepJoined();
       if (stops) recoveryMessage = [recoveryMessage, '문장 중간에서 줄이 바뀐 곳이 ' + (stops.count + stops.left) + '곳 있습니다. ‘검토할 기사’를 열면 이어 붙일 수 있습니다.'].filter(Boolean).join(' ');
       if (joinOffer?.stale.hidden === false) recoveryMessage = [recoveryMessage, '미리 보기에서 고친 글은 쓰지 않았습니다. ‘검토할 기사’에 그대로 있습니다.'].filter(Boolean).join(' ');
       if (article !== text) {
@@ -2082,8 +2118,7 @@
       if (back) recoveryMessage += droppedText(dropped);
       byId('article-panel').open = false;
       message('review-status', recoveryMessage);
-      if (first && asksViews() && !hasViews()) askViews();
-      else focusCase();
+      focusCase();
     } catch (err) { message('article-status', err.message, true); }
   });
   byId('undo-article').addEventListener('click', () => {
@@ -2118,8 +2153,7 @@
     latestImport++;
     resetWork(mockArticle, mockSources.map(s => ({...s})), [], true);
     dirty = true;
-    if (asksViews()) askViews();
-    else focusCase();
+    focusCase();
   });
   byId('source-cancel').addEventListener('click', () => clearSourceForm());
   byId('source-form').addEventListener('submit', event => {
@@ -2198,6 +2232,22 @@
   });
   byId('go-add-source').addEventListener('click', () => openSourceTools(false));
   byId('go-find').addEventListener('click', () => openSourceTools(true));
+  // A press release or a web page has no page numbers. The editor decides whether the paragraph is the place.
+  let paragraphPlace = '';
+  function offerParagraph(place) {
+    paragraphPlace = place;
+    byId('paragraph-locator').hidden = !place;
+    byId('use-paragraph').textContent = '‘' + place + '’으로 적기';
+  }
+  byId('use-paragraph').addEventListener('click', () => {
+    byId('source-locator').value = suggestedLocator = paragraphPlace;
+    offerParagraph('');
+    if (!byId('source-location-review').hidden) setLocationReview(true);
+    dirty = true;
+    sourceDraftEdited();
+    // The first field that is still empty is next.
+    (['title', 'url', 'version'].map(key => byId('source-' + key)).find(field => !field.value.trim()) || byId('source-locator')).focus();
+  });
   function useExcerpt(entry, tableLocation = '') {
     const excerpt = byId('source-excerpt'), locator = byId('source-locator');
     const maySetLocation = !locator.value.trim() || (suggestedLocator && locator.value === suggestedLocator);
@@ -2228,6 +2278,7 @@
     sourceDraftEdited();
     const span = entry.startParagraph && entry.startParagraph !== entry.paragraph
       ? entry.startParagraph + '~' + entry.paragraph : entry.paragraph;
+    offerParagraph(measured || proposal || entry.omitted || locator.value.trim() || byId('source-pdfPage').value ? '' : '본문 ' + span + '번째 문단');
     message('source-status', '붙여넣은 글의 ' + span + '번째 문단' +
       (entry.omitted ? ' 중 선택한 행을 옮겼습니다. […]는 생략한 행입니다. ' : '을 옮겼습니다. ') +
       (tableLocation ? '원본에서 쪽번호와 표 제목·단위를 대조하고 아래 위치를 확인하세요.' :
@@ -2893,7 +2944,8 @@
       if (event.target.id === 'source-excerpt' && draftPageLabel()) setLocationReview(true);
       message('source-status', '자료 입력이 바뀌어 PDF 판본 연결을 해제했습니다. 원문에서 발췌문과 쪽을 다시 대조하세요.');
     }
-    if (event.target.id === 'source-locator') suggestedLocator = '';
+    if (event.target.id === 'source-locator') { suggestedLocator = ''; offerParagraph(''); }
+    if (event.target.id === 'source-excerpt') offerParagraph('');
     if (event.target.id === 'source-url' && byId('source-pdfPage').value) {
       byId('source-pdfPage').value = '';
       message('source-status', '문서 주소를 바꿨습니다. 새 주소에서 확인한 PDF 쪽번호를 입력하세요.');
@@ -2994,6 +3046,7 @@
         else currentId = nextMarked(row);
       }
       dirty = true;
+      countUnsaved(unsaved + 1);
       refresh();
       tellOfRow((savedIndex + 1) + '번 문장에 ‘' + labels[receipt.status] + '’ 판단을 기록했습니다.');
       if (studyFrame && studyNonce) {
@@ -3051,12 +3104,26 @@
         ...(sourceDraftIsDirty() ? {targetBinding: sourceForRow, panelOpen: byId('sources-panel').open} : {})}
     };
   }
+  // Nothing is kept outside this window, so a few verdicts without a file are worth a word.
+  let unsaved = 0;
+  function countUnsaved(count) {
+    unsaved = count;
+    byId('save-note').hidden = measured || unsaved < 3;
+    byId('save-note-text').textContent = '작업 파일에 아직 담지 않은 판단이 ' + unsaved + '개 있습니다. 창이 닫히면 사라집니다.';
+  }
+  byId('save-from-review').addEventListener('click', () => {
+    exportWork();
+    // The usual message stands in a section that may be closed.
+    tellOfRow(byId('file-status').textContent);
+    byId('row-heading').focus({preventScroll:true});
+  });
   function exportWork() {
     if (!hasWork()) return message('file-status', '저장할 기사를 먼저 입력하세요.', true);
     try {
       const name = blindReview ? 'journal-work-' + blindReview.pairId + '-' + blindReview.slot + '.json' : fileName('journal-factcheck-work.json', '작업', article || currentArticleDraft());
       const corrected = savesCorrected() && {articleDraft:joinOffer.preview.value};
       download(JSON.stringify({...currentWork(), ...corrected}, null, 2), name, 'application/json');
+      countUnsaved(0);
       message('file-status', '작업 파일 내려받기를 요청했습니다. 닫기 전에 파일이 저장됐는지 확인하세요.' +
         (corrected ? ' 미리 보기에서 고친 글은 파일을 다시 열면 ‘검토할 기사’에 나옵니다.'
           : isEdited(joinOffer) ? ' 미리 보기에서 고친 글은 파일에 없습니다. 남기려면 ‘줄바꿈을 이어 붙이기’를 누른 뒤 다시 저장하세요.' : ''));
@@ -3232,6 +3299,7 @@
     ratingsReturned = !measured && !!refused && !!articleAssessmentDraft;
     renderArticleAssessment();
     dirty = false;
+    countUnsaved(0);
     if (trust) {
       const kept = ratedDimensions(articleAssessment, articleAssessmentDraft);
       if ([...cut].some(([id, binding]) => bindings.get(id) !== binding)) {

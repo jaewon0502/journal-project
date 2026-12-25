@@ -81,6 +81,12 @@ test('기사를 넣으면 자료를 찾기 전에 세 가지를 묻고, 답은 �
   assert.deepEqual([...section.querySelectorAll('label')].map(label => label.textContent), questions);
   assert.deepEqual([...section.querySelectorAll('textarea')].map(field => [field.labels.length, field.required, field.value, field.placeholder]),
     Array(3).fill([1, false, '', '']));
+  // One line asks. The first sentence is what the editor came for.
+  assert.equal(section.open, false);
+  assert.match(section.querySelector('summary').textContent, /빠진 관점 \(선택\)/);
+  assert.equal(p.doc.activeElement, p.el('row-heading'));
+  assert.deepEqual(p.shown(), ['빠진 관점 · 답하지 않음']);
+  p.click('answer-views');
   assert.ok(section.open);
   assert.equal(p.doc.activeElement, section.querySelector('summary'));
   p.answer();
@@ -148,7 +154,7 @@ test('형식이 다른 답은 무시하고 글로 적힌 답은 자르지 않은
     [{affected:3, absent:long, source:{text:'기록'}, skipped:'예'}, {...empty, absent:long}]]) {
     await load(p, savedWork({missingViews:value}));
     assert.deepEqual(p.fields(), expected);
-    assert.ok(p.el('missing-views').open);
+    assert.equal(p.el('missing-views').open, !!expected.absent);
   }
 });
 
