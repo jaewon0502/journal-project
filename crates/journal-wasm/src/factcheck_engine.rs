@@ -1,16 +1,17 @@
 use crate::{Answer, Args, Failure, value};
 use journal_review::address::{is_mock, pdf_page_in_locator, source_target};
 use journal_review::clock::Timestamp;
-use journal_review::decision::{DecisionInput, needs_record_check, retold_speech_caution};
-use journal_review::digest_value;
+use journal_review::decision::{
+    DecisionInput, can_hold_another_source, needs_another_source, needs_record_check, retold_speech_caution,
+};
 use journal_review::error::Error;
 use journal_review::filing::{FilingSource, filing_source_caution};
 use journal_review::numbers::{NumberCheck, article_year, unsupported_numbers};
-use journal_review::reading::read;
 use journal_review::receipt::{SOURCES_CHANGED, SavedReceipt, decide};
 use journal_review::report::{Row, marked_sources, prepare};
 use journal_review::source::{Catalog, Source, SourceInput, same_source_document, validate_pdf_binding};
 use journal_review::study::keep_measured_rules;
+use journal_review::{digest_value, other_speakers};
 use journal_source::digest::sha256_text;
 use serde_json::{Value, json};
 
@@ -39,7 +40,8 @@ pub fn call(name: &str, args: Args) -> Answer {
             let article: String = args.typed(0)?;
             value(marked_sources(&article, &Catalog::read(args.value(1))?, &args.typed(2)?))
         }
-        "reportsSpeech" => value(read(&args.typed::<String>(0)?).speech),
+        "reportsSpeech" => value(needs_another_source(&args.typed::<String>(0)?)),
+        "citesRecord" => value(can_hold_another_source(&args.typed::<String>(0)?)),
         "retoldSpeechCaution" => value(retold_speech_caution(&args.typed::<String>(0)?)),
         "needsRecordCheck" => value(needs_record_check(&args.typed::<String>(0)?)),
         "filingSourceCaution" if args.value(1).is_null() => Ok(Value::Null),
@@ -64,6 +66,7 @@ pub fn call(name: &str, args: Args) -> Answer {
         }
         "unsupportedNumbers" => value(number_check(&args)?.unsupported),
         "numberCheck" => value(number_check(&args)?),
+        "otherSpeakers" => value(other_speakers(&args.typed::<String>(0)?, &args.typed::<Vec<String>>(1)?)),
         "articleYear" => value(args.value(0).as_str().and_then(article_year)),
         "digestValue" => Ok(digest_value(args.value(0)).into()),
         // The answers of `prepare` and `decide` rest on it, for as long as the page is open.

@@ -14,7 +14,8 @@ pub fn keep_measured_rules() {
     MEASURED.set(true);
 }
 
-pub(crate) fn is_measured() -> bool {
+/// Whether this page keeps the earlier rules.
+pub fn is_measured() -> bool {
     MEASURED.get()
 }
 

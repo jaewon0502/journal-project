@@ -582,7 +582,11 @@
   // A fact that somebody tells needs a source for the words and another one for what they say.
   function updateReportedPart() {
     const row = currentRow(), list = byId('content-sources-part');
-    const reported = ['fact', 'mixed'].includes(byId('verdict').value) && !!row && engine.reportsSpeech(row.text);
+    const isFact = ['fact', 'mixed'].includes(byId('verdict').value) && !!row, needed = isFact && engine.reportsSpeech(row.text);
+    // 군 통계에 따르면 … needs one source. An older verdict on it can hold two, and the second one stays
+    // in sight for as long as it is ticked, or the part would vanish under the hand that takes the tick away.
+    const second = pickedSources('content-sources').length > 0;
+    const reported = needed || isFact && (second || byId('reported-part').contains(document.activeElement)) && engine.citesRecord(row.text);
     // Moving the list takes the focus out of it, so it moves only to another part.
     if (byId('reported-part').contains(list) !== reported) {
       if (reported) byId('reported-hint').after(list);
@@ -593,7 +597,7 @@
       ' 자료에 말한 사람이나 발표가 나옵니다. 말을 다시 전한 글이 아니라 사실을 직접 적은 기록임을 확인했습니다.' : '';
     byId('reported-part').hidden = !reported;
     byId('record-check').hidden = !records.length;
-    byId('reported-checked').required = reported;
+    byId('reported-checked').required = needed || reported && second;
     byId('record-checked').required = records.length > 0;
     byId('verdict').setAttribute('aria-describedby', reported ? 'verdict-help reported-hint' : 'verdict-help');
     return reported;
@@ -605,11 +609,12 @@
     unit: '발췌에 다른 단위로 적힌 수치', label: '발췌에 다르게 적힌 번호', 'no-year': '발췌에 적혀 있지 않은 연도',
     'other-year': '발췌의 다른 해 값과 맞는 수치'
   };
-  const checkedNumbers = new Map();
+  const checkedNumbers = new Map(), checkedSpeakers = new Map();
   // 지난해 and 올해 count from this year. The timed studies and the blind review have no date.
   const articleYear = () => asksViews() ? engine.articleYear(byId('article-date').value) : null;
+  const excerptsOf = ids => sources.filter(source => ids.includes(source.id)).map(source => source.excerpt);
   function numberCheck(row, ids) {
-    const excerpts = sources.filter(source => ids.includes(source.id)).map(source => source.excerpt);
+    const excerpts = excerptsOf(ids);
     const year = articleYear();
     const key = JSON.stringify([row.text, excerpts, year]);
     if (!checkedNumbers.has(key)) checkedNumbers.set(key, engine.numberCheck(row.text, excerpts, year ? byId('article-date').value : undefined));
@@ -638,10 +643,21 @@
     return [...named(missing), ...(missing.length ? [numberAdvice] : []),
       ...named(calculated.map(entry => calculation(entry, place?.(entry))))];
   }
+  const speakerAdvice = '기사가 말한 사람을 맞게 적었는지 원자료의 화자 표기를 확인하세요. 발췌에 빠진 발언이 있을 수도 있습니다.';
+  // Quotations that the chosen minutes give to another speaker. Advice like the notes on figures.
+  function speakerLines(row, ids, place) {
+    if (measured) return [];
+    const excerpts = excerptsOf(ids), key = JSON.stringify([row.text, excerpts]);
+    if (!checkedSpeakers.has(key)) checkedSpeakers.set(key, engine.otherSpeakers(row.text, excerpts));
+    const others = checkedSpeakers.get(key), words = place || (({text}) => '“' + text + '”');
+    const named = [...new Set(others.map(other => other.label))].map(label => '발췌에서 ‘' + label + '’의 말로 적힌 인용 · ' +
+      others.filter(other => other.label === label).map(words).join(', '));
+    return named.length ? [...named, speakerAdvice] : [];
+  }
   // A transcript holds every figure that was said, so the two kinds of sources of speech are read apart.
   function numberNotes(row, {status, sourceIds, contentSourceIds = []}, place) {
-    const speech = status === 'attribution' || engine.reportsSpeech(row.text);
-    return [numberLines(row, sourceIds, speech && '원발언', place), numberLines(row, contentSourceIds, '내용 근거', place)];
+    const speech = status === 'attribution' || contentSourceIds.length > 0 || engine.reportsSpeech(row.text);
+    return [[...speakerLines(row, sourceIds, place), ...numberLines(row, sourceIds, speech && '원발언', place)], numberLines(row, contentSourceIds, '내용 근거', place)];
   }
   function showNumberNotes() {
     const row = currentRow();
@@ -1146,7 +1162,7 @@
     const open = result.rows.filter(row => isOpen(row) && row.status !== 'contradicted');
     const [viewsTitle, ...answers] = viewLines();
     const [marked] = markCount();
-    const missing = result.rows.filter(row => recordedNotes(row).includes(numberAdvice));
+    const [missing, misnamed] = [numberAdvice, speakerAdvice].map(advice => result.rows.filter(row => recordedNotes(row).includes(advice)));
     return [
       articlePart(ranges),
       countPart(corrected, conflicts, open),
@@ -1157,6 +1173,8 @@
       viewsTitle && {name:'views', title:viewsTitle, items:answers.map(line => [line])},
       marked && {title:marked + ' · ' + rowNumbers(result.rows.filter(isMarked)),
         items:[['위 개수에 이미 들어 있는 문장입니다. 판단한 뒤에 자료가 추가되거나 바뀌었는데 아직 다시 보지 않았습니다.']]},
+      misnamed.length && {title:'발췌에 다른 사람의 말로 적힌 인용이 있는 문장 ' + misnamed.length + '개 · ' + rowNumbers(misnamed),
+        items:[['기사와 회의록의 화자가 다르게 읽힌 인용입니다. 이것만으로 틀렸다고 할 수는 없습니다. 어떤 인용인지는 아래 자세한 기록에 적었습니다.']]},
       missing.length && {title:'발췌에서 찾지 못한 수치가 있는 문장 ' + missing.length + '개 · ' + rowNumbers(missing),
         items:[['다른 항목·연도 옆에 있거나 다르게 적힌 수치도 셉니다. 이것만으로 틀렸다고 할 수는 없습니다. 어떤 수치인지는 아래 자세한 기록에 적었습니다.']]},
       unplaced && {title:'연결하지 못한 예전 기록 · ' + unplacedCounts(),

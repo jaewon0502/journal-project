@@ -4,6 +4,7 @@ use super::index::IndexedSource;
 use super::says_when_or_which;
 use crate::period::Period;
 use crate::source::Source;
+use crate::study;
 use crate::terms::{Terms, Wanted, has_digit, terms};
 use journal_source::fiscal::{self, Clause, Stage};
 use journal_source::js::{is_space, trim, unique};
@@ -28,6 +29,52 @@ fn states_amount(text: &str, heading: &str) -> bool {
     amount.test(text)
         || (unit_in_heading.test(heading)
             && final_number.test(trim(&date.replace_all(text, |_| String::new()))))
+}
+
+/// Whether a text gives an execution rate beside its name: 집행률 88.2%. In a table the figure stands
+/// in another cell, which only `fiscal_table` can find.
+fn states_rate(text: &str) -> bool {
+    re!(r"집행\s*[률율][^\t|\r\n\d]{0,20}\d[\d.,]*\s*(?:[%％]|퍼센트)").test(text)
+}
+
+/// Whether a text gives a rate that is not reached yet: 집행률 목표 90%, 집행률은 90%로 예상된다. Not
+/// 집행률은 88.2%로 목표치를 밑돌았다.
+fn plans(text: &str) -> bool {
+    const PLAN: &str = "(?:목표|계획|예정|예상|전망)";
+    re!(format!(
+        r"{PLAN}\s*집행\s*[률율]|집행\s*[률율][^\d]{{0,20}}{PLAN}|[%％][를로에]?\s*(?:(?:이를|달할|될)\s+)?(?:계획|예정|예상|전망|목표로)"
+    ))
+    .test(text)
+}
+
+/// When an execution rate was reached, as a claim or a source names it.
+struct RateTime {
+    years: Vec<String>,
+    half: Option<String>,
+}
+
+impl RateTime {
+    /// '23년, 23년 and FY2023 are 2023. In 전년보다 높다 the year only tells what the rate is compared with.
+    fn read(text: &str) -> Self {
+        let text = re!(
+            r"FY\s?(?:20)?(\d{2})(?!\d)|(?<!\d)['‘’]?(\d{2})\s*(?:회계\s*연도|년)(?!\s*(?:만|간|째|동안))"
+        )
+        .replace_all(text, |year| format!("20{}년 ", year.get(1).or(year.get(2)).unwrap_or_default()));
+        let text = re!(r"(?:전년도?|지난해|작년)(?:\s*같은\s*기간)?\s*(?:보다|대비|에\s*비해|수준)")
+            .replace_all(&text, |_| String::new());
+        let half = re!(r"[상하]반기").exec(&text).map(|half| half.all().to_owned());
+        Self { years: fiscal::years(&text), half }
+    }
+
+    /// Whether the years of a source can be those of this claim. 지난해 in an article can be any
+    /// year with a number. In a source it is not the year that the claim names.
+    fn fits(&self, years: &[String]) -> bool {
+        let numbers =
+            |years: &[String]| years.iter().all(|year| year.starts_with(|ch: char| ch.is_ascii_digit()));
+        self.years.is_empty()
+            || self.years.iter().any(|year| years.contains(year))
+            || !numbers(&self.years) && numbers(years)
+    }
 }
 
 fn budget_passages(source: &Source) -> Vec<BudgetPassage> {
@@ -63,7 +110,13 @@ fn budget_passages(source: &Source) -> Vec<BudgetPassage> {
 /// The amount that a claim asks about.
 pub(super) struct BudgetQuestion<'c> {
     pub stage: Stage,
+    /// Whether the claim states or asks for an amount. 의회가 예산안을 의결했다 only tells of the vote,
+    /// and the minutes without any amount show it.
+    pub wants_amount: bool,
     period: Period,
+    rate_time: RateTime,
+    /// Whether the claim is about a rate that is only planned.
+    planned: bool,
     /// The forms of one name, or nothing when the claim names no project.
     projects: Vec<String>,
     /// The words that identify the amount when the claim names no project.
@@ -99,10 +152,41 @@ fn names_project(compact: &str, projects: &[String]) -> bool {
 impl<'c> BudgetQuestion<'c> {
     /// `None` when the text does not ask about a budget stage.
     pub fn read(text: &str, claim: &'c Terms) -> Option<Self> {
-        let stage = fiscal::request(text)?;
+        let rate = !study::is_measured() && re!(r"집행\s*[률율]").test(text);
+        let stage = if rate { Stage::ExecutionRate } else { fiscal::request(text)? };
         let projects = fiscal::project_forms(text, |word| Name::of(word, &[text]));
-        let subject = if projects.is_empty() { subject_words(claim) } else { vec![] };
-        Some(Self { stage, period: Period::fiscal(text), projects, subject })
+        let mut subject = if projects.is_empty() { subject_words(claim) } else { vec![] };
+        if rate {
+            // The verb after the figure names nothing: 88.2%였다. Neither does 전체 집행률.
+            subject.retain(|wanted| !wanted.word.ends_with('다') && !["전체", "평균"].contains(&wanted.word));
+        }
+        let wants_amount =
+            study::is_measured() || states_amount(text, "") || re!(r"얼마|금액|규모").test(text);
+        Some(Self {
+            stage,
+            wants_amount,
+            period: Period::fiscal(text),
+            rate_time: RateTime::read(text),
+            planned: plans(text),
+            projects,
+            subject,
+        })
+    }
+
+    /// Whether a source states the execution rate of the claim. The time beside the rate counts first,
+    /// then that in the excerpt, the locator and the title. A source without any time fits.
+    pub fn finds_rate(&self, source: &Source) -> bool {
+        let whole = [source.excerpt.as_str(), &source.locator, source.title()].map(RateTime::read);
+        fiscal::clauses(&source.excerpt).iter().any(|clause| {
+            let own = RateTime::read(&clause.text);
+            let times = || std::iter::once(&own).chain(&whole);
+            let years = times().map(|time| &time.years).find(|years| !years.is_empty());
+            let half = times().find_map(|time| time.half.as_ref());
+            states_rate(&clause.text)
+                && plans(&clause.text) == self.planned
+                && years.is_none_or(|years| self.rate_time.fits(years))
+                && self.rate_time.half.as_ref().zip(half).is_none_or(|(own, other)| own == other)
+        })
     }
 
     /// Whether the source is about the same project or subject.
@@ -114,7 +198,7 @@ impl<'c> BudgetQuestion<'c> {
     }
 
     fn matches(&self, passage: &BudgetPassage, candidate: &IndexedSource, heading: &str) -> bool {
-        if passage.clause.stage != Some(self.stage) || !passage.has_amount {
+        if passage.clause.stage != Some(self.stage) || (self.wants_amount && !passage.has_amount) {
             return false;
         }
         if self.projects.is_empty() {
@@ -194,6 +278,14 @@ mod tests {
         assert_eq!(found(claim, "결산서", "2023년 도서관 결산액 7억 원"), Some(0));
         assert_eq!(found(claim, "예산서", "2024년 도서관 요구액 7억 원"), Some(0));
         assert_eq!(found("도서관이 문을 열었다.", "", ""), None);
+    }
+
+    #[test]
+    fn a_claim_without_an_amount_needs_none_in_the_source() {
+        let minutes = "2027년도 예산안은 원안대로 가결되었음을 선포합니다";
+        assert_eq!(found("시의회는 2일 예산안을 의결했다.", "시의회 회의록", minutes), Some(1));
+        assert_eq!(found("시의회는 예산안 300억 원을 의결했다.", "시의회 회의록", minutes), Some(0));
+        assert_eq!(found("시의회는 2일 예산안을 의결했다.", "시의회 자료", "예산안을 제출했다"), Some(0));
     }
 
     #[test]

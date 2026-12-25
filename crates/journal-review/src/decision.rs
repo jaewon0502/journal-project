@@ -12,7 +12,7 @@ use crate::reading::only_opinion;
 use crate::source::{Catalog, Source, nonblank, related_documents};
 use crate::spans::{checked_clause, outside, strict_span, unchecked_parts};
 use crate::speech::{SpeechScope, excerpt_identity, only_reports, single_assertion};
-use crate::triage::reports_speech;
+use crate::triage::{cites_a_record, reports_speech};
 use crate::verdict::{Content, ContentStatus, Judgment, Status, Verdict};
 use crate::wording::{ends_in_value_judgment, event_fact, forecast, has_assessment, quantitative};
 use journal_source::js::trim;
@@ -112,6 +112,16 @@ fn known_ids(ids: &Field<Vec<String>>, catalog: &Catalog) -> Option<Vec<String>>
     Some(ids)
 }
 
+/// Whether a fact on this text needs a source of its own beside the record of the speech.
+pub fn needs_another_source(text: &str) -> bool {
+    reports_speech(text) && !cites_a_record(text)
+}
+
+/// Whether a fact on this text can hold such a source without needing it: 군 통계에 따르면 ….
+pub fn can_hold_another_source(text: &str) -> bool {
+    cites_a_record(text)
+}
+
 /// Check a verdict on `text` against the verdicts that the passage allows. Whether the content
 /// sources only repeat the speech is a separate check, `speech::repeats_speech`.
 pub(crate) fn judge(
@@ -137,7 +147,11 @@ pub(crate) fn judge(
     if source_ids.is_empty() && !matches!(status, Status::Opinion | Status::Held | Status::NoClaim) {
         return MissingSource.refuse("직접 확인한 원자료를 하나 이상 선택하세요.");
     }
-    let speech = matches!(status, Status::Fact | Status::Mixed) && reports_speech(text);
+    // 군 통계에 따르면 …: that record is enough. An older verdict on such words can hold two sources.
+    let two_sources = decision.reported_fact_checked == Field::Given(true)
+        || decision.content_source_ids.get().is_some_and(|ids| !ids.is_empty());
+    let speech = matches!(status, Status::Fact | Status::Mixed)
+        && (needs_another_source(text) || two_sources && reports_speech(text));
     if matches!(status, Status::Fact | Status::Mixed) {
         require_fitting_tick(decision, speech)?;
     }
@@ -338,7 +352,7 @@ fn after_quotation(text: &str) -> Option<&str> {
 }
 
 /// Whether the speaker denies, asks or promises something instead of stating it.
-fn is_denied(text: &str) -> bool {
+pub(crate) fn is_denied(text: &str) -> bool {
     let after = after_quotation(text);
     let denial_of_quote = re!(r"아니(?:라|었|냐)|사실이\s*아니");
     let denial_question_or_promise = re!(

@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 const ROLE: &str = "[가-힣]{0,12}(?:위원장|위원|의원|장관|차관|국장|시장|도지사|군수|구청장|교육감|총리|청장|처장|실장|과장|본부장|단장|원장|정책관|담당관|감사관|대변인)";
 const NAME: &str = "[가-힣]{2,4}";
+/// Matches the full name of a person. 구속 and 한심한 before 기자 are no names.
+pub const FULL_NAME: &str = r"(?:[김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구민류나진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용][가-힣]{2}|(?:남궁|황보|제갈|선우|독고)[가-힣]{1,2})(?<![한된던는긴친킨의를적])";
 
 /// How a passage is tied to the quoted speaker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,29 +111,52 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// A claim that a named official said the quoted words.
+#[derive(Clone)]
 struct Attribution<'q> {
     speaker: Person<'q>,
     phrase: &'q str,
     framing: Vec<String>,
 }
 
-/// Read `<name> <role>은 [<topic>에 대해] “<phrase>”라고 말했다`.
-fn attribution(query: &str) -> Option<Attribution<'_>> {
+/// Read `<name> <role>은 [<topic>에 대해] “<phrase>”라고 말했다`, also with more quotations of the same
+/// speaker: `“…”며 “…”고 말했다`. One claim for each quotation.
+fn attributions(query: &str) -> Vec<Attribution<'_>> {
+    let joined = re!(r"^(?:이?라며|며|이?라면서|면서)[,，]?\s*(?=[“‘\x22'])");
+    let Some(parts) = quoted_parts(js::trim(query)) else { return vec![] };
+    let (head, mut phrases, mut rest) = (parts.0, vec![parts.1], parts.2);
+    while let Some(next) = joined.exec(js::trim(rest)) {
+        let Some((_, phrase, after)) = quoted_parts(next.rest()) else { return vec![] };
+        phrases.push(phrase);
+        rest = after;
+    }
+    let claims = phrases.into_iter().map(|phrase| attribution(head, phrase, rest));
+    claims.collect::<Option<_>>().unwrap_or_default()
+}
+
+/// Whether a query gives one speaker more than one quotation.
+pub fn joins_quotations(query: &str) -> bool {
+    attributions(&js::nfkc(query)).len() > 1
+}
+
+/// The words before the first quotation, the words in it and those after it.
+fn quoted_parts(text: &str) -> Option<(&str, &str, &str)> {
     let quote = re!(r#"^(.*?)(?:“([^“”‘’"']+)”|‘([^“”‘’"']+)’|"([^“”‘’"']+)"|'([^“”‘’"']+)')(.*)$"#);
+    let parts = quote.exec(text)?;
+    Some((parts.get(1)?, js::trim((2..6).find_map(|i| parts.get(i))?), parts.get(6)?))
+}
+
+fn attribution<'q>(head: &'q str, phrase: &'q str, rest: &str) -> Option<Attribution<'q>> {
     let reports = re!(
         r"^(?:이?라고|고|라며|라면서)\s*(?:말했|말하였|밝혔|강조했|주장했|답했|설명했|전했|덧붙였|발언했|해명했)[다으며고][.。!?\s]*$"
     );
-    let parts = quote.exec(js::trim(query))?;
-    if !reports.test(js::trim(parts.get(6)?)) {
+    if !reports.test(js::trim(rest)) {
         return None;
     }
-    let who =
-        re!(format!(r"^{}(?:은|는|이|가|께서는|께서)(?=\s|$)", identity())).exec(js::trim(parts.get(1)?))?;
+    let who = re!(format!(r"^{}(?:은|는|이|가|께서는|께서)(?=\s|$)", identity())).exec(js::trim(head))?;
     let framing = match js::trim(who.rest()) {
         "" => vec![],
         rest => words(framing_topic(rest)?),
     };
-    let phrase = js::trim((2..6).find_map(|i| parts.get(i))?);
     let content = re!(r"[^\p{L}\p{N}%]+").replace_all(phrase, |_| String::new());
     // Blanks such as 〇〇〇〇 leave nothing to search for.
     (js::length(&content) >= 4 && !compact(phrase).is_empty()).then_some(Attribution {
@@ -194,7 +219,9 @@ fn header_label(header: &str) -> &str {
     js::trim(label.strip_prefix(['◯', '○']).unwrap_or(label))
 }
 
-fn read_turns<'t>(lines: &[&'t str]) -> Vec<Turn<'t>> {
+/// `typed` lets a line that begins with `이름 직함:` start a turn, as in an excerpt that somebody typed.
+fn read_turns<'t>(lines: &[&'t str], typed: bool) -> Vec<Turn<'t>> {
+    let label = re!(format!(r"^\s*{}\s*[:：]\s*", identity()));
     let mut turns: Vec<Turn> = Vec::new();
     // The turn that owns the next line. It is always the last one read.
     let mut open = false;
@@ -212,7 +239,7 @@ fn read_turns<'t>(lines: &[&'t str]) -> Vec<Turn<'t>> {
             continue;
         }
         let row = Row { paragraph, text };
-        let header = turn_header().exec(text);
+        let header = turn_header().exec(text).or_else(|| label.exec(text).filter(|_| typed));
         // A physical line containing two turns cannot be safely copied as a single speaker's excerpt.
         if holds_another_turn(text, header.as_ref().map_or(text, Caps::rest)) {
             open = false;
@@ -428,27 +455,38 @@ fn is_response(reply: &str) -> bool {
 /// query is no such quotation or the source is no transcript.
 pub fn lookup<'t>(source: &'t str, query: &str) -> Option<TranscriptLookup<'t>> {
     let query = js::nfkc(query);
-    let target = attribution(&query)?;
+    let targets = attributions(&query);
+    let speaker = targets.first()?.speaker;
     let lines = lines(source);
-    let turns = read_turns(&lines);
+    let turns = read_turns(&lines, false);
     if turns.is_empty() && !lines.iter().any(|line| turn_header().test(line)) {
         return None;
     }
 
-    let claim = Claim::new(target, &turns);
-    let speaker = claim.target.speaker;
-    let (mut passages, mut related, mut requoted) = (vec![], vec![], false);
+    let claims: Vec<_> = targets.into_iter().map(|target| Claim::new(target, &turns)).collect();
+    let (mut passages, mut related, mut requoted) = (Vec::<TranscriptPassage>::new(), vec![], false);
+    let mut placed = vec![false; claims.len()];
     for turn in turns.iter().filter(|turn| turn.speaker == speaker) {
-        match claim.inspect(turn, &turns, &lines) {
-            Some(Evidence::Exact(passage)) => passages.push(passage),
-            Some(Evidence::Related(passage)) => related.push(passage),
-            Some(Evidence::Requoted) => requoted = true,
-            None => {}
+        for (claim, placed) in claims.iter().zip(&mut placed) {
+            let evidence = claim.inspect(turn, &turns, &lines);
+            *placed |= matches!(evidence, Some(Evidence::Exact(_) | Evidence::Related(_)));
+            match evidence {
+                Some(Evidence::Exact(passage)) => passages.push(passage),
+                Some(Evidence::Related(passage)) => related.push(passage),
+                Some(Evidence::Requoted) => requoted = true,
+                None => {}
+            }
         }
     }
     passages.append(&mut related);
+    // Two quotations can stand in one line.
+    let mut seen = HashSet::new();
+    passages.retain(|passage| seen.insert(passage.row.paragraph));
 
-    let advice = if !passages.is_empty() {
+    let found = placed.iter().filter(|placed| **placed).count();
+    let advice = if found > 0 && found < claims.len() {
+        "의 발언에서 인용한 말 가운데 일부만 찾았습니다. 나머지 인용은 원문의 화자 표기를 확인하세요."
+    } else if !passages.is_empty() {
         "의 발언 위치를 찾았습니다. 앞선 질의와 답변의 범위를 원문에서 대조하세요."
     } else if requoted {
         "의 발언 중 다른 사람이나 문서를 인용한 곳에서 같은 표현을 찾았습니다. 원 발언자를 확인하세요."
@@ -456,6 +494,153 @@ pub fn lookup<'t>(source: &'t str, query: &str) -> Option<TranscriptLookup<'t>> 
         "의 발언과 인용 내용을 연결할 구간을 찾지 못했습니다. 원문의 화자 표기와 앞뒤 발언을 확인하세요."
     };
     Some(TranscriptLookup { passages, notice: format!("{} {}{advice}", speaker.name, speaker.role) })
+}
+
+/// The official whom an article names as the speaker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedSpeaker<'q> {
+    /// The full name, or only the family name: 한서진 군수, 한 군수.
+    name: &'q str,
+    role: &'q str,
+}
+
+impl<'q> NamedSpeaker<'q> {
+    /// The only official in the words around a quotation. 이 의원, 전 시장 and 구 의원 can be this
+    /// member, a former mayor and a district councillor, so such a family name is none.
+    pub fn read(words: &'q str) -> Option<Self> {
+        const FAMILY: &str =
+            "[김박최정강조윤장임오서신권황안송류유홍고문양손배백허남심노곽성차주우민나진지엄채원천방공]";
+        let named = re!(format!(
+            r"(?<![가-힣])(?:({NAME}|{FAMILY})\s+({ROLE})|({ROLE})\s+({NAME}))(?:께서는|께서|은|는|이|가)(?=[\s,，]|$)"
+        ));
+        let [only] = &named.match_all(words)[..] else { return None };
+        person(only).map(|Person { name, role }| Self { name, role })
+    }
+
+    /// Whether the turn is certainly that of somebody else. Around the quotation the article may
+    /// name the person of the turn in another way: 오민재 하늬군 기획실장. `known` tells that the
+    /// named speaker has a turn, too.
+    ///
+    /// In 이날 군수는, 서울 시장은 and 최모 과장은 the word before the title is no name. With the title
+    /// of the turn it is therefore one only when it is known, or when it looks like a full name and
+    /// many people hold the title.
+    fn differs(&self, turn: &Person, words: &str, known: bool) -> bool {
+        if words.contains(turn.name) || turn.name.starts_with(self.name) {
+            return false;
+        }
+        // 하지만, 민주당, 지역구 and 소장파 look like full names.
+        let full_name = re!(format!("^{FULL_NAME}$")).test(self.name)
+            && !re!("[만시군구도읍면동리청부과국실원회당측계파]$").test(self.name);
+        let family_name = js::length(self.name) == 1;
+        let same_title = self.role.ends_with(turn.role) || turn.role.ends_with(self.role);
+        // One person is 의원, 위원 and 위원장.
+        let council = re!("(?:의원|위원장?)$");
+        if same_title || council.test(self.role) && council.test(turn.role) {
+            return known
+                || full_name && !self.role.ends_with('장') && council.test(self.role)
+                || family_name && !same_title;
+        }
+        known || full_name || family_name
+    }
+}
+
+/// Who says quoted words in a source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Voice<'t> {
+    /// Only the turn of somebody else, with this label, holds the words.
+    Other(&'t str),
+    /// A turn of the named speaker holds them, or it is not certain whose words they are.
+    Unclear,
+    /// The source does not hold the words.
+    Nobody,
+}
+
+/// A source with its turns, read once for all quotations of a passage.
+pub struct Record<'t> {
+    compact: String,
+    turns: Vec<Told<'t>>,
+}
+
+/// The text of a turn, as it stands and [`compact`].
+struct Told<'t> {
+    speaker: Person<'t>,
+    label: &'t str,
+    text: String,
+    compact: String,
+}
+
+impl<'t> Record<'t> {
+    pub fn read(source: &'t str) -> Self {
+        let told = |turn: Turn<'t>| {
+            let text = turn.lines.iter().map(|line| line.body).collect::<Vec<_>>().join(" ");
+            Told { speaker: turn.speaker, label: turn.label, compact: compact(&text), text }
+        };
+        let turns = read_turns(&lines(source), true).into_iter().map(told).collect();
+        Self { compact: compact(source), turns }
+    }
+
+    /// Look for the words that an article gives to `speaker`. `around` is the text around the
+    /// quotation.
+    ///
+    /// Short words are left out, because two people can say them by chance. The ending of the last
+    /// word may differ: 줄이지 않겠다, 줄이지 않겠습니다.
+    pub fn voice(&self, speaker: &NamedSpeaker, around: &str, phrase: &str) -> Voice<'t> {
+        let phrase = without_ending(&compact(phrase));
+        let mut found = Voice::Nobody;
+        if js::length(&phrase) < 8 {
+            return found;
+        }
+        let times = |text: &str| text.matches(&phrase).count();
+        let mut unread = times(&self.compact);
+        let known = self.turns.iter().any(|turn| turn.speaker.name == speaker.name);
+        for turn in &self.turns {
+            let here = times(&turn.compact);
+            unread = unread.saturating_sub(here);
+            if here == 0 {
+                continue;
+            }
+            match states(&turn.text, &phrase) {
+                Some(true) if speaker.differs(&turn.speaker, around, known) => {
+                    found = if found == Voice::Nobody { Voice::Other(turn.label) } else { found };
+                }
+                Some(false) => {}
+                _ => return Voice::Unclear,
+            }
+        }
+        // The words stand in a line whose speaker this reader does not know: ○군수(한서진). Or a
+        // report without turns has them, which can be that of the named speaker.
+        if unread > 0 { Voice::Unclear } else { found }
+    }
+}
+
+/// The compact phrase without the ending that a report changes: 줄이지 않겠|다, 줄이지 않겠|습니다, 3억 원이면
+/// |된다, 3억 원이면 |됩니다.
+fn without_ending(phrase: &str) -> String {
+    let stem = re!("(?:습니다|입니다|이다|니다|다|요|죠)$").replace_first(phrase, |_| String::new());
+    // A syllable with a final ㄴ or ㅂ holds a part of the ending.
+    let joined =
+        |last: &char| ('가'..='힣').contains(last) && [4, 17].contains(&((*last as u32 - 0xac00) % 28));
+    let cut = stem.chars().next_back().filter(joined).filter(|_| phrase.ends_with('다'));
+    cut.and_then(|last| stem.strip_suffix(last)).unwrap_or(&stem).to_owned()
+}
+
+/// Whether a turn states the compact phrase itself. `Some(false)` when it only asks it, and `None` when it
+/// quotes the words or passes them on: …고 하셨습니다.
+fn states(text: &str, phrase: &str) -> Option<bool> {
+    let marks = re!(r#"“[^”]*”|‘[^’]*’|"[^"]*"|'[^']*'|「[^」]*」"#);
+    let words = marks.replace_all(text, |_| " ".to_owned());
+    let words: Vec<_> = re!(r"\S+").match_all(&words).iter().map(|word| compact(word.all())).collect();
+    let mut end = words.concat().find(phrase)? + phrase.len();
+    let last = words.iter().find(|word| {
+        let here = end <= word.len();
+        end -= if here { 0 } else { word.len() };
+        here
+    })?;
+    let ending = &last[end..];
+    if re!("(?:[다라냐자까]고|[다라]는|[다라]며|[다라]면서)").test(ending) {
+        return None;
+    }
+    Some(!re!("까|나요|는지|[을를]지").test(ending))
 }
 
 const ENGLISH_ROLE: &str = r"(?:(?:The )?(?:President|Vice President|Prime Minister|Speaker|Chair(?:man|woman|person)?|Moderator|Commissioner|Minister|Senator|Representative|Secretary|Governor|Mayor)|Mr\.|Ms\.|Mrs\.|Dr\.)";
@@ -761,6 +946,89 @@ mod tests {
         assert_eq!(lookup("김도현 장관의 기자회견.\n청년수당을 전면 중단하겠다.", CLAIM), None);
         assert_eq!(lookup(QUESTION, "청년수당을 전면 중단한다."), None);
         assert_eq!(lookup(QUESTION, "김도현 장관은 “중단”이라고 말했다."), None);
+    }
+
+    #[test]
+    fn two_quotations_of_one_speaker_are_both_looked_up() {
+        let query = "김도현 장관은 “지급을 보류합니다”라며 “소득 기준을 초과한 신청자”라고 말했다.";
+        let source = [QUESTION, ANSWER, NEXT].join("\n");
+        let found = lookup(&source, query).unwrap();
+        assert_eq!(found.passages.len(), 1);
+        assert!(found.passages[0].speaker.exact_quote && found.notice.contains("발언 위치를"));
+        let query = "김도현 장관은 “지급을 보류합니다”라며 “예산은 충분히 남았습니다”고 말했다.";
+        let found = lookup(&source, query).unwrap();
+        assert!(found.passages.len() == 1 && found.notice.contains("가운데 일부만"));
+        let query = "김도현 장관은 “내일 문을 엽니다”며 “예산은 충분히 남았습니다”고 말했다.";
+        let found = lookup(&source, query).unwrap();
+        assert!(found.passages.is_empty() && found.notice.contains("찾지 못했습니다"));
+        for query in [
+            "김도현 장관은 “지급을 보류합니다”라며 자리를 떴다.",
+            "김도현 장관은 “지급을 보류합니다”며 “소득 기준”을 들었다.",
+        ] {
+            assert_eq!(lookup(&source, query), None, "{query}");
+        }
+    }
+
+    #[test]
+    fn the_words_of_somebody_else_are_told_apart() {
+        let source = "○최가람 의원  내년 예산은 줄이지 않겠습니까?\n○기획실장 오민재  내년 예산은\n줄이지 않겠습니다. 고맙습니다.\n○군수 한서진  검토하겠습니다.";
+        fn ask<'t>(source: &'t str, sentence: &str, phrase: &str) -> Option<Voice<'t>> {
+            NamedSpeaker::read(sentence).map(|speaker| Record::read(source).voice(&speaker, sentence, phrase))
+        }
+        let phrase = "내년 예산은 줄이지 않겠다";
+        for sentence in ["한서진 군수는", "군수 한서진은 5일 군의회에서", "한서진 군수가"]
+        {
+            assert_eq!(ask(source, sentence, phrase), Some(Voice::Other("기획실장 오민재")), "{sentence}");
+        }
+        // The same person in another form, or a word that may be no family name.
+        for sentence in ["오민재 기획실장은", "오민재 하늬군 기획실장은", "하늬군 기획실장은", "오 실장은"]
+        {
+            assert!(!matches!(ask(source, sentence, phrase), Some(Voice::Other(_))), "{sentence}");
+        }
+        for sentence in ["전 군수는", "이 의원은", "군수는", "한서진 군수는 오민재 실장이"]
+        {
+            assert_eq!(ask(source, sentence, phrase), None, "{sentence}");
+        }
+        // With the title of the turn, a word before it may be no name.
+        let chief = "○군수 한서진  내년 예산은 줄이지 않겠습니다.\n○부군수 강민호  네.";
+        let member = "○박서준 의원  내년 예산은 줄이지 않겠습니다.\n○위원장 김가은  네.";
+        for (source, who) in [
+            (chief, "이날 군수는"),
+            (chief, "하지만 군수는"),
+            (chief, "남양주 군수는"),
+            (chief, "한서준 군수는"),
+            (member, "초선 의원은"),
+            (member, "민주당 의원은"),
+            (member, "소장파 의원은"),
+            (member, "이를 지적한 의원은"),
+            (member, "이어서 위원장은"),
+        ] {
+            assert!(!matches!(ask(source, who, phrase), Some(Voice::Other(_))), "{who}");
+        }
+        assert_eq!(ask(chief, "강민호 군수는", phrase), Some(Voice::Other("군수 한서진")));
+        for who in ["최가람 의원은", "이하나 위원은", "김가은 위원장은", "정 군수는"] {
+            assert_eq!(ask(member, who, phrase), Some(Voice::Other("박서준 의원")), "{who}");
+        }
+        assert_eq!(ask(source, "한서진 군수는", "검토하겠습니다"), Some(Voice::Nobody));
+        let money = "○기획실장 오민재  추가 예산은 3억 원이면 됩니다.";
+        let told = ask(money, "한서진 군수는", "추가 예산은 3억 원이면 된다");
+        assert_eq!(told, Some(Voice::Other("기획실장 오민재")));
+        assert_eq!(ask(source, "한서진 군수는", "내년 예산은 두 배로 늘리겠다"), Some(Voice::Nobody));
+        for own in [
+            "○군수 한서진  내년 예산은 줄이지 않겠습니다.",
+            "○최가람 의원  내년 예산은 줄이지 않겠다고 하셨습니다.",
+            "○최가람 의원  “내년 예산은 줄이지 않겠습니다”가 군수님 말씀이었죠.",
+            "○군수(한서진)  내년 예산은 줄이지 않겠습니다.",
+            "군수: 내년 예산은 줄이지 않겠습니다.",
+        ] {
+            let source = format!("{source}\n{own}");
+            assert_eq!(ask(&source, "한서진 군수는", phrase), Some(Voice::Unclear), "{own}");
+        }
+        // An excerpt that somebody typed, and one without turns.
+        let typed = "기획실장 오민재: 내년 예산은 줄이지 않겠습니다.";
+        assert_eq!(ask(typed, "한서진 군수는", phrase), Some(Voice::Other("기획실장 오민재")));
+        assert_eq!(lookup(typed, "한서진 군수는 “내년 예산은 줄이지 않겠습니다”라고 말했다."), None);
+        assert_eq!(ask("내년 예산은 줄이지 않겠습니다.", "한서진 군수는", phrase), Some(Voice::Unclear));
     }
 
     const STATEMENT: &str = "We will retain the entire archive.";

@@ -2,10 +2,10 @@
 
 use crate::json::digest;
 use crate::receipt::{PROTOCOL, Receipt, SavedReceipt, restore};
-use crate::segments::segments;
+use crate::segments::{open_quotations, segments};
 use crate::source::{Catalog, Source, source_key};
 use crate::suggest::{Index, SourceMatch, Suggestion, suggest};
-use crate::triage::{Triage, triage};
+use crate::triage::{Triage, reports_speech, triage};
 use crate::verdict::{ContentStatus, RowStatus, Status};
 use crate::wording::attributed;
 use journal_source::js::length;
@@ -220,6 +220,7 @@ pub fn prepare(article: &str, catalog: &Catalog, receipts: &[SavedReceipt]) -> R
         recorded.entry(receipt.row_id()).or_default().push(receipt);
     }
     let passages = passages(article);
+    let quotations = open_quotations(article);
     let row = |(i, positions): (usize, Vec<Position>)| {
         let place = &passages[i][0];
         let text = &article[place.clone()];
@@ -227,8 +228,14 @@ pub fn prepare(article: &str, catalog: &Catalog, receipts: &[SavedReceipt]) -> R
         let after = passages.get(i + 1).map_or(passages[i].last(), |next| next.first()).unwrap_or(place);
         let previous = before.filter(|before| same_paragraph(&article[before.end..place.start]));
         let Suggestion { candidates, caution } = suggest(text, &index);
-        let Triage { hints, allowed_statuses } =
-            triage(text, previous.map_or("", |before| &article[before.clone()]));
+        let mut triage = triage(text, previous.map_or("", |before| &article[before.clone()]));
+        let next = quotations.partition_point(|quotation| quotation.end <= place.start);
+        let quotation = quotations.get(next).filter(|quotation| quotation.start < place.start);
+        // The unit with the closing mark mostly shows itself that it is speech.
+        if quotation.is_some_and(|quotation| place.end <= quotation.end || !reports_speech(text)) {
+            triage.mark_as_quoted();
+        }
+        let Triage { hints, allowed_statuses } = triage;
         let mut row = Row {
             id: format!("unit-{}", positions[0].start),
             text: text.to_owned(),
