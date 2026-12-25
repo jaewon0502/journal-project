@@ -37,7 +37,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
-use terms::{Term, Vocabulary, distinct, terms};
+use terms::{Series, Term, Vocabulary, distinct, terms};
 use units::Unit;
 
 /// Why a figure has a note.
@@ -355,13 +355,18 @@ impl<'a> Comparison<'a> {
         };
         // 17개 시도지사 are 17명.
         let loose = |value: &Amount| value.unit == Unit::Person && re!(r"[개곳]$").test(&amount.text);
+        // In 표결은 5대 4였다 the 5대 are 5명 and no machines.
+        let tail = &self.text[figure.range.end..];
+        let vote = self.text[figure.range.clone()].ends_with('대') && re!(r"^\s?\d").test(tail);
         let mut held = self.is_number_of(amount);
         for term in &self.terms {
             let value = term.amount;
             match amount.agrees(value.value) {
                 Some(kind) if !amount.unit.fits(value.unit) => {
                     held |= kind == Match::Same && loose(value);
-                    other_unit |= kind == Match::Same && amount.unit.is_mistaken_for(value.unit);
+                    let mistaken = kind == Match::Same && amount.unit.is_mistaken_for(value.unit);
+                    held |= mistaken && vote;
+                    other_unit |= mistaken && !vote;
                 }
                 Some(_) if self.is_other_side(place, term) => {
                     opposite.push(term);
@@ -391,6 +396,13 @@ impl<'a> Comparison<'a> {
                 others.retain(|other| other.place.statistic == Statistic::Uncertainty)
             }
             _ => {}
+        }
+        // An index of 116.38 is no rival of its own rate, which is printed with a %.
+        let share = |term: &Term| matches!(term.amount.unit, Unit::Percent | Unit::Point);
+        if hits.iter().all(|hit| share(hit)) && !others.iter().all(|other| share(other)) {
+            let rates: Vec<Series> = hits.iter().map(|hit| Series::new(hit)).collect();
+            let is_index = |other: &Term| rates.iter().any(|rate| rate.same_item(&Series::new(other)));
+            others.retain(|other| share(other) || !is_index(other));
         }
         // 2.7% beside 전년 동월 대비 and 0.4% beside 전월 대비 are two items. A figure without a base, such as
         // the index itself, is no rival of a change.
@@ -446,8 +458,9 @@ impl<'a> Comparison<'a> {
         let other_unit = other_unit
             || amount.unit == Unit::Percent
                 && matches!(self.goal(place, figure, &points).derive(), Step::Found(_));
-        // The other direction of another item says nothing about this one.
-        let turned = !opposite.is_empty() && !another();
+        // The other direction of another item says nothing about this one. A loss is printed all the same:
+        // 영업손실 312억원(전년 영업이익 105억원).
+        let turned = other_side || !opposite.is_empty() && !another();
         Answer::Unsupported(match (other_unit, turned) {
             (true, _) => Reason::Unit,
             (_, true) => Reason::Direction,
@@ -642,7 +655,7 @@ impl<'a> Comparison<'a> {
     }
 
     /// Whether the excerpt prints a value as the opposite result: 410억 원 적자 beside 당기순이익 410억 원, and
-    /// 9도 beside -9℃ in a sentence without a word for frost or a difference.
+    /// 9도 beside -9℃ where neither of the two is a difference and no word tells of frost.
     fn is_other_side(&self, place: usize, term: &Term) -> bool {
         let own = &self.places[place];
         if let (Some(own), Some(printed)) = (own.side, term.place.side) {
@@ -651,12 +664,18 @@ impl<'a> Comparison<'a> {
         let cold = re!(
             r"영하|영상|영점|마이너스|추[웠위운]|낮|내[려렸린리]|떨어|하강|하락|편차|차이|차가|보다|일교차"
         );
+        let change = || {
+            term.place.base.is_some()
+                || term.place.names.iter().any(|name| re!(r"차$|변화|변동").test(name))
+                || cue_after(after(self.text, self.figures[place].range.end, NEAR)) != Cue::None
+        };
         term.amount.unit == Unit::Degree
             && term.amount.sign == Sign::Minus
             && self.figures[place]
                 .amounts()
                 .all(|amount| amount.unit == Unit::Degree && amount.sign == Sign::None)
             && !cold.test(self.text)
+            && !change()
     }
 
     /// Whether a value of the excerpt has the other sign: 5% 늘었다 beside -5%.
@@ -668,6 +687,25 @@ impl<'a> Comparison<'a> {
         // 2만 명 늘었다 beside 전년동월대비 2만명 감소.
         let same_base = self.places[place].base.is_some_and(|base| term.place.base == Some(base));
         let text = &self.sources[term.source].text;
+        // A loss that shrinks by 30억 원 is a result that rises by 30억 원.
+        let mirrored = || {
+            let figure = &self.figures[place].range;
+            let own = beside::change_of_a_loss(
+                before(self.text, figure.start, WIDE),
+                after(self.text, figure.end, NEAR),
+            );
+            let Some(own) = own else { return false };
+            // The label 영업이익(손실) is both.
+            if term.place.table.is_some() {
+                let names = &term.place.names;
+                return names.iter().any(|name| beside::change_of_a_loss(name, "") == Some(!own));
+            }
+            let line = before(text, term.start, NEAR).rsplit('\n').next().unwrap_or_default();
+            beside::change_of_a_loss(line, after(text, term.end, NEAR)) == Some(!own)
+        };
+        if cue != Cue::None && mirrored() {
+            return false;
+        }
         let falls = || {
             let near = [before(text, term.start, 30), after(text, term.end, 30)];
             near.iter().any(|near| {
@@ -713,6 +751,14 @@ impl<'a> Comparison<'a> {
         hits: &[&Term],
         others: &[&Term],
     ) -> bool {
+        // The words beside 7대 4 name both numbers.
+        if figure.bare() && re!(r"\d\s?대\s?$").test(before(self.text, figure.range.start, 6)) {
+            return false;
+        }
+        // Nobody can tell whose 계 it is where a merged cell above is left out.
+        if hits.iter().any(|hit| hit.place.unnamed_total) {
+            return false;
+        }
         // The margin of error of a survey is no result.
         let error = |term: &&Term| term.place.names.iter().any(|name| name.contains("오차"));
         if hits.iter().all(error) && !self.text.contains("오차") {
@@ -909,12 +955,13 @@ impl<'a> Comparison<'a> {
         if !matches!(figure.readings[..], [Reading::Amount(_), ..]) {
             return false;
         }
-        let pair = re!(r"^(\d{1,3})\s?[-:대]\s?(\d{1,3})(?![\d,.])").exec(&self.text[figure.range.start..]);
+        let pair =
+            re!(r"^(\d{1,3})\s?[-:대]\s?(\d{1,3})(?!\d|[.,]\d)").exec(&self.text[figure.range.start..]);
         let pair = pair.or_else(|| {
             let earlier = before(self.text, figure.range.start, 6);
             let start =
                 figure.range.start - re!(r"(?<![\d,.])\d{1,3}\s?[-:대]\s?$").exec(earlier)?.all().len();
-            re!(r"^(\d{1,3})\s?[-:대]\s?(\d{1,3})(?![\d,.])").exec(&self.text[start..])
+            re!(r"^(\d{1,3})\s?[-:대]\s?(\d{1,3})(?!\d|[.,]\d)").exec(&self.text[start..])
         });
         pair.as_ref().and_then(both).is_some_and(|goals| self.prints_pair(goals))
     }

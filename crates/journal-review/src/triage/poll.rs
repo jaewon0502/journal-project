@@ -29,6 +29,27 @@ fn has_poll_pair(text: &str) -> bool {
     labels.len() >= 2
 }
 
+/// Whether the text compares by the margin of error of a poll: 민주당이 오차범위 안에서 국민의힘을 앞섰다. A
+/// measurement has such a margin, too. So a word of a poll or two parties or candidates must stand beside it.
+fn has_margin_of_a_poll(text: &str) -> bool {
+    if !re!(r"오차\s*범위\s*(?:\([^()]*\)\s*)?(?:밖|안|이?내)").test(text) {
+        return false;
+    }
+    if re!(r"지지율|지지도|지지층|선호도|여론\s*조사|접전").test(text) {
+        return true;
+    }
+    // 후보물질, 후보지 and 두 후보 물질 are no candidates. 당 ends 포도당 and 헥타르당, so the parties are listed.
+    const WHOLE: &str =
+        r"(?=(?:[은는이가을를도의에]|[과와]의?|보다|에게)(?![가-힣])|[,.·]|\s*(?:\d|오차|간\s|$))";
+    let both = re!(format!(r"(?<![가-힣])(?:(?:두|양)\s*(?:후보|정당|당){WHOLE}|여야|양당)"));
+    let name = re!(format!(
+        r"([가-힣A-Za-z]+)\s*후보{WHOLE}|(국민의힘|[가-힣]*(?:민주당|신당)|진보당|정의당|공화당|여당|야당){WHOLE}"
+    ));
+    let names = name.match_all(text);
+    let names: HashSet<&str> = names.iter().filter_map(|name| name.get(1).or_else(|| name.get(2))).collect();
+    both.test(text) || names.len() > 1
+}
+
 /// What to check when the text interprets or compares poll results.
 pub(super) fn review_hint(text: &str, previous: &str) -> Option<String> {
     let interpretation = re!(
@@ -44,16 +65,7 @@ pub(super) fn review_hint(text: &str, previous: &str) -> Option<String> {
     if !interprets && share.match_all(text).len() < 2 && !reported_gap.test(text) {
         return None;
     }
-    // Two parties without a share: 민주당이 오차범위 안에서 국민의힘을 앞섰다. Only a poll has such a margin.
-    let compared = re!(
-        r"[가-힣](?<!격차|차이)[은는이가]\s[^.!?]*오차\s*범위(?:를|의|에서)?\s*(?:밖|안|이?[내외]|벗어|넘)[^.!?]*(?:앞[서섰선]|뒤[지졌진처]|우세|우위|열세|접전|경합|이[겼기긴])"
-    );
-    // 두 후보는 오차범위 안에서 박빙이다.
-    let parties = || {
-        re!(r"오차\s*범위\s*(?:밖|안|이?내)에서").test(text)
-            && re!(r"후보|국민의힘|[가-힣]{2,}당(?:[은는이가을를과와]|보다|\s)").test(text)
-    };
-    let margin = (compared.test(text) || parties()) && !study::is_measured();
+    let margin = !study::is_measured() && has_margin_of_a_poll(text);
     // Use the preceding poll for a short follow-up about its gap, never across paragraphs.
     if !margin && !has_poll_pair(text) && !(interprets && follow_up.test(text) && has_poll_pair(previous)) {
         return None;
@@ -99,20 +111,58 @@ mod tests {
             "A 후보가 B 후보를 오차범위 밖에서 따돌렸다.",
             "A 후보가 오차범위 안에서 B 후보를 제쳤다.",
             "두 후보는 오차범위 안에서 박빙이다.",
+            "두 후보 간 격차는 오차범위 안이다.",
             "민주당이 국민의힘보다 오차범위 밖에서 높았다.",
+            "이 후보와 김 후보는 오차범위 이내에서 다퉜다.",
+            "김 후보는 이 후보와의 격차를 오차범위 안으로 좁혔다.",
+            // With the shares and without 에서.
+            "A 후보 42%, B 후보 38%로 오차범위 내 접전이다.",
+            "김 후보 42%, 이 후보 38%로 오차범위 안이다.",
+            "국민의힘 35%, 민주당 38%로 오차범위 안이었다.",
+            "민주당 38%, 조국혁신당 35%로 오차범위 내다.",
+            "여당 40%, 야당 38%로 오차범위 안이다.",
+            // One of the words of a poll is enough.
+            "민주당 지지율 42%, 개혁신당 지지율 40%로 오차범위 안에서 팽팽하다.",
+            "더불어민주당 지지도 41%, 진보당 지지도 39%로 오차범위 안에서 엇비슷했다.",
+            "민주당 지지율이 개혁신당 지지율보다 오차범위 안에서 높았다.",
+            "민주당 지지층과 조국혁신당 지지층의 찬성 비율은 오차범위 안에서 비슷했다.",
+            "두 사람의 지지율 차는 오차범위 안이다.",
         ] {
             assert!(review_hint(text, "").is_some_and(|hint| hint.contains("신뢰구간")), "{text}");
         }
+        // The margin itself stands in between.
+        assert!(review_hint("정 후보 31%, 오 후보 29%로 오차범위(±3.1%포인트) 안이다.", "").is_some());
+        crate::study::with_measured_rules(|| {
+            assert!(review_hint("민주당이 오차범위 안에서 국민의힘을 앞섰다.", "").is_none());
+        });
+    }
+
+    #[test]
+    fn a_margin_of_error_of_a_measurement_is_no_poll() {
         for text in [
             "오차범위 밖 우세였다.",
             "표본오차는 95% 신뢰수준에서 ±3.1%p다.",
             "격차는 오차범위 안이다.",
             "두 저울의 값은 오차범위 안에서 같았다.",
+            "새 모델이 기존 모델을 오차범위 안에서 앞섰다.",
+            // One name is no comparison.
+            "민주당의 득표율 예측은 오차범위 안이었다.",
+            "계량기의 값은 오차범위 안에 있도록 하여야 한다.",
+            // 후보 inside another word, and what else 후보 can stand before.
+            "신약 후보물질의 순도는 99.2%로 오차범위 안이다.",
+            "이전 후보지 두 곳의 측정값은 오차범위 안이었다.",
+            "매립지 후보지의 소음은 52㏈로 오차범위 안이다.",
+            "1차 후보군과 2차 후보군의 측정값은 오차범위 안이었다.",
+            "두 후보 물질의 농도는 오차범위 안이었다.",
+            // 당 ends other words, too.
+            "이 차의 리터당 연비는 오차범위 안이다.",
+            "시간당 강수량은 30㎜로 예보의 오차범위 안이었다.",
+            "포도당 5% 용액의 농도는 오차범위 안이었다.",
+            "포도당과 유당의 농도는 오차범위 안이었다.",
+            "헥타르당 3% 늘어난 수확량은 오차범위 안이다.",
+            "성당과 강당의 기울기는 오차범위 안이었다.",
         ] {
             assert!(review_hint(text, "").is_none(), "{text}");
         }
-        crate::study::with_measured_rules(|| {
-            assert!(review_hint("민주당이 오차범위 안에서 국민의힘을 앞섰다.", "").is_none());
-        });
     }
 }

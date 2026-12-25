@@ -71,6 +71,115 @@ test('미리 보기에서 고친 글은 말없이 사라지지 않는다', t => 
   assert.equal(p.listed().length, engine.prepare(mended).rows.length);
 });
 
+// A list made from the broken text, one recorded verdict and a correction in the preview.
+function reviewed(t) {
+  const p = open(t), mended = whole.replace('폐회했다', '회의를 마쳤다'), asked = [];
+  p.start(wrapped);
+  p.row(3);
+  p.judge({status:'held', reason:'조각이다.'});
+  p.w.confirm = question => { asked.push(question); return !!p.answers.shift(); };
+  p.answers = [];
+  correct(p, mended);
+  return {p, mended, asked};
+}
+
+test('미리 보기에서 고친 글은 작업 파일에 담을지 묻고, 빠지면 그렇게 알린다', async t => {
+  const {p, mended, asked} = reviewed(t);
+  p.answers = [true];
+  const kept = await p.work();
+  assert.match(asked[0], /고친 글도 작업 파일에 담을까요/);
+  assert.deepEqual([kept.article, kept.articleDraft], [wrapped, mended]);
+  assert.equal(kept.receipts.length, 1);
+  assert.match(p.text('file-status'), /고친 글은 파일을 다시 열면 ‘검토할 기사’에 나옵니다/);
+  // The page stays as it is, and the answer holds until the next correction.
+  assert.deepEqual([p.el('article').value, p.el('joined-article').value, p.el('workspace').hidden], [wrapped, mended, false]);
+  assert.equal((await p.work()).articleDraft, mended);
+  assert.equal(asked.length, 1);
+  correct(p, mended + ' 끝.');
+  assert.equal((await p.work()).articleDraft, wrapped);
+  assert.equal(asked.length, 2);
+  assert.match(p.text('file-status'), /고친 글은 파일에 없습니다/);
+  // A preview of another text never replaces the article in the file.
+  p.set('article', wrapped + ' 새 글.');
+  assert.equal((await p.work()).articleDraft, wrapped + ' 새 글.');
+  assert.equal(asked.length, 2);
+  assert.match(p.text('file-status'), /고친 글은 파일에 없습니다/);
+  const next = open(t);
+  await load(next, kept);
+  assert.equal(next.el('article').value, mended);
+});
+
+test('기존 기사를 유지하면 고친 미리 보기도 돌아온다', t => {
+  const {p, mended, asked} = reviewed(t);
+  p.answers = [true, false];
+  p.el('article-form').requestSubmit();
+  assert.match(asked[0], /고친 글로 검토 목록을 만들까요/);
+  assert.match(asked[1], /계속할까요/);
+  assert.deepEqual([p.el('article').value, p.el('joined-article').value], [wrapped, mended]);
+  assert.match(p.text('article-status'), /기존 기사와 판단을 유지했습니다.*고친 글도 그대로 있습니다/);
+  // The same with a no to the first question and another text in the box.
+  p.set('article', '다른 글이다.');
+  p.answers = [false];
+  p.el('article-form').requestSubmit();
+  assert.match(asked.at(-1), /계속할까요/);
+  assert.deepEqual([p.el('article').value, p.el('joined-article').value], [wrapped, mended]);
+  assert.equal(p.el('join-lines').lastChild.hidden, true);
+});
+
+test('비운 미리 보기는 고친 글이 아니라서 붙여 넣은 기사가 그대로 남는다', async t => {
+  const p = open(t), asked = [];
+  p.set('article', wrapped);
+  p.w.confirm = question => { asked.push(question); return true; };
+  for (const blank of ['', ' \n']) {
+    correct(p, blank);
+    p.el('article-form').requestSubmit();
+    assert.deepEqual([asked, p.el('article').value], [[], wrapped]);
+    assert.equal(p.listed().length, engine.prepare(wrapped).rows.length);
+    const work = await p.work();
+    assert.deepEqual([asked, work.article, work.articleDraft], [[], wrapped, wrapped]);
+    assert.doesNotMatch(p.text('file-status'), /고친 글/);
+  }
+  // The offer is still there for another try.
+  correct(p, whole);
+  joinButton(p).click();
+  assert.equal(p.el('article').value, whole);
+});
+
+test('직전 기사로 되돌려도 고친 미리 보기가 남는다', t => {
+  const p = open(t), mended = whole.replace('폐회했다', '회의를 마쳤다');
+  p.start('첫 기사다.');
+  p.set('article', wrapped);
+  p.el('article-form').requestSubmit();
+  correct(p, mended);
+  p.click('undo-article');
+  assert.equal(p.el('article').value, '첫 기사다.');
+  assert.equal(p.el('joined-article').value, mended);
+  assert.equal(p.el('join-lines').lastChild.hidden, false);
+  assert.match(p.text('review-status'), /고친 글은 쓰지 않았습니다/);
+  p.click('undo-article');
+  assert.deepEqual([p.el('article').value, p.el('joined-article').value], [wrapped, mended]);
+  assert.equal(p.el('join-lines').lastChild.hidden, true);
+});
+
+test('다른 작업을 열면 고친 미리 보기를 남기지 않고, 그 전에 묻는다', async t => {
+  const {p} = reviewed(t), other = open(t);
+  other.start('다른 기사다.');
+  const work = await other.work();
+  p.set('article', '');
+  assert.match((await load(p, work))[0], /현재 화면의 작업을 교체할까요/);
+  assert.deepEqual([p.el('article').value, p.el('join-lines')], ['다른 기사다.', null]);
+});
+
+test('첫 줄까지 이으면 제목일 수 있다고 알린다', t => {
+  const p = open(t), body = wrapped.split('\n\n')[1], hint = /첫 줄이 제목이면/;
+  p.set('article', '시 재정 적자 3년째 확대… 시의회 “구조조정 필요” 지적\n' + body);
+  assert.match(p.el('joined-article').value, /지적 해솔시의회는/);
+  assert.match(p.text('join-lines'), hint);
+  // The headline is apart.
+  p.set('article', wrapped);
+  assert.doesNotMatch(p.text('join-lines'), hint);
+});
+
 test('이어 붙일 때 문장 중간에서 끊긴 줄을 모두 잇고 남긴 줄은 알린다', t => {
   const p = open(t);
   // Cut at 32 letters by their width in print, where digits, dots and spaces are narrow.

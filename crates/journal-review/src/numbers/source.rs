@@ -49,6 +49,8 @@ pub(super) struct Place {
     /// What a change is measured against, and whether money was made or lost.
     pub base: Option<Base>,
     pub side: Option<Side>,
+    /// 계 in a row that lacks the cells of its labels.
+    pub unnamed_total: bool,
 }
 
 /// How many excerpts, and how many bytes of them, stay read.
@@ -308,19 +310,20 @@ pub(super) fn places(text: &str, figures: &[Figure]) -> Vec<Place> {
                 place.names.extend(column.and_then(|n| cells.get(n)).into_iter().flatten().cloned());
             }
             place.own = place.names.len();
+            place.unnamed_total = merged.as_ref().is_some_and(|(rows, _)| rows.is_unnamed_total(number));
         }
     }
     beside::mark(text, figures, &mut places);
     places
 }
 
-/// The lines of an excerpt and the rows of its tables, if one stands under a merged cell.
+/// The lines of an excerpt and the rows of its tables, if one stands or can stand under a merged cell.
 fn merged_rows(text: &str) -> Option<(TableRows, Vec<Range<usize>>)> {
     if !text.contains(['|', '\t']) {
         return None;
     }
     let rows = TableRows::read(lines(text).map(|line| (&text[line], true)));
-    rows.has_labels().then(|| (rows, lines(text).collect()))
+    rows.has_merged().then(|| (rows, lines(text).collect()))
 }
 
 /// The line above a table with the names in its cells.

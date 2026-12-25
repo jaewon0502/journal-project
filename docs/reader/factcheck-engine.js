@@ -40,7 +40,8 @@
     withoutAccess: url => call('withoutAccess', url),
     isMock: source => call('isMock', {url:source?.url, originUrl:source?.originUrl}),
     pdfPageInLocator: (locator, page) => call('pdfPageInLocator', locator, String(page)),
-    // Advice beside a row, in UTF-16 offsets. It never changes a verdict.
+    // Advice beside a row, in UTF-16 offsets. It never changes a verdict. keepMeasuredRules does not cover
+    // it, because the measured screens never show it.
     unsupportedNumbers: (sentence, excerpts = []) => call('unsupportedNumbers', sentence, excerpts),
     // The date of the article tells which years 지난해 and 올해 are. The call without it stays the same.
     numberCheck: (sentence, excerpts = [], articleDate) =>

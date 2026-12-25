@@ -47,6 +47,8 @@ struct TableRow {
     shift: usize,
     /// The lines that print its labels, one for each missing first cell.
     labels: Vec<usize>,
+    /// 계 without the cells of its labels. It can be the one of the name above it or of the whole table.
+    unnamed_total: bool,
 }
 
 struct Table {
@@ -90,18 +92,21 @@ impl TableRows {
             let (size, headings) = (read.tables[table].size, &mut read.tables[table].headings);
             if headings.end == i && is_heading(&row, headings.start == headings.end) {
                 headings.end = i + 1;
-                read.lines.push(Some(TableRow { table, shift: 0, labels: vec![] }));
+                read.lines.push(Some(TableRow { table, shift: 0, labels: vec![], unnamed_total: false }));
                 continue;
             }
             let shift = size - row.len();
             let empty = shift + row.iter().take_while(|cell| cell.is_empty()).count();
-            // 합계 can span the columns of the labels itself.
-            let total = short && re!(r"^(?:(?:총|합|소|누)?계|전체|합산)$").test(row[0]);
-            let labels = if empty < size && !total {
+            // 합계 can span the columns of the labels itself, and 소계 those after the first one.
+            let total = short && re!(r"^(?:(?:총|합|누)?계|전체|합산)$").test(row[0]);
+            let mut labels: Vec<usize> = if empty < size && !total {
                 filled.iter().take(empty).copied().collect::<Option<_>>().unwrap_or_default()
             } else {
                 vec![]
             };
+            if short && row[0] == "소계" {
+                labels.truncate(1);
+            }
             if !total {
                 for column in empty..size.min(COLUMNS) {
                     filled[column] = (!row[column - shift].is_empty()).then_some(i);
@@ -110,7 +115,7 @@ impl TableRows {
             if !short {
                 whole = kinds;
             }
-            read.lines.push(Some(TableRow { table, shift, labels }));
+            read.lines.push(Some(TableRow { table, shift, labels, unnamed_total: total }));
         }
         read
     }
@@ -119,8 +124,13 @@ impl TableRows {
     pub fn labels(&self, line: usize) -> &[usize] {
         self.lines[line].as_ref().map_or(&[], |row| &row.labels)
     }
-    pub fn has_labels(&self) -> bool {
-        self.lines.iter().flatten().any(|row| !row.labels.is_empty())
+    /// Whether a row stands or can stand under a merged cell.
+    pub fn has_merged(&self) -> bool {
+        self.lines.iter().flatten().any(|row| !row.labels.is_empty() || row.unnamed_total)
+    }
+    /// Whether a line is a total that does not say of what.
+    pub fn is_unnamed_total(&self, line: usize) -> bool {
+        self.lines[line].as_ref().is_some_and(|row| row.unnamed_total)
     }
     /// Whether a line is a row of a table and does not name its columns.
     pub fn is_below_heading(&self, line: usize) -> bool {
@@ -339,6 +349,19 @@ mod tests {
         ] {
             assert_eq!(above(&hits(table, query)[0]), None, "{table}");
         }
+    }
+
+    #[test]
+    fn a_subtotal_from_a_web_page_is_the_one_of_the_name_above_it() {
+        let table = "(단위: 억원)\n분야\t부문\t2026년\n복지\t노인\t450\n아동\t230\n소계\t680\n교통\t도로\t131\n철도\t91\n소계\t222\n합계\t902";
+        let found = hits(table, "교통 예산은 222억 원이다.");
+        let own = found.iter().find(|hit| hit.row.paragraph == 8).expect("the row of 222");
+        assert_eq!(above(own), Some(("분야 교통".into(), vec![2, 6])));
+        assert_eq!(above(&hits(table, "합계 902억 원")[0]), None);
+        assert_eq!(above(&hits(&table.replace("소계", "계"), "계 222억 원")[0]), None);
+        // It can span the second label, too, so only the first one is sure.
+        let two = "지역\t성별\t나이\t위원\n가람\t남성\t30대\t5\n40대\t7\n소계\t12";
+        assert_eq!(above(&hits(two, "소계 12명")[0]), Some(("지역 가람".into(), vec![1, 2])));
     }
 
     #[test]

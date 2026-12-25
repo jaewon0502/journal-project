@@ -119,7 +119,7 @@
     const box = byId('article'), shown = box.value;
     loadedArticleDraft = text;
     box.value = text;
-    if (box.value !== shown || blindReview) offerJoin();
+    if (box.value !== shown || blindReview) keepJoined();
   }
   function currentArticleDraft() {
     const value = byId('article').value;
@@ -1554,6 +1554,8 @@
     setViews(readViews());
     byId('article-date').value = '';
     clearSourceForm();
+    // The question before another work covers a corrected preview, too.
+    dropJoined();
     setArticleDraft(text);
     showBlindNotice();
     window.JournalDocumentFile?.clear();
@@ -1574,7 +1576,7 @@
   // The first line of an article for a question, without marks that could turn the line around.
   const quotedLine = text => '‘' + (firstLine(text).replace(/[\p{Cc}\p{Cf}]/gu, '') || '본문 없음') + '’';
   function canReplace(next = '') {
-    return !hasWork() || confirm(['현재 화면의 작업을 교체할까요? 계속할 작업은 먼저 파일로 저장하세요.',
+    return !hasWork() && !isEdited(joinOffer) || confirm(['현재 화면의 작업을 교체할까요? 계속할 작업은 먼저 파일로 저장하세요.',
       ...(measured ? [] : ['지금 작업 · ' + quotedLine(currentArticleDraft() || article), next])].filter(Boolean).join('\n'));
   }
 
@@ -1865,8 +1867,9 @@
   const askToJoin = () => !blindReview && !!looseParts() &&
     confirm('이 작업의 ' + looseParts() + '가 풀어진 한글 자모로 저장돼 있어 확인할 점이 제대로 안내되지 않습니다. 자모를 합칠까요? 기록한 판단은 다시 확인할 초안이 됩니다. 다른 편집자와 같은 기사를 나눠 평가하는 중이면 취소하세요. 취소하면 지금 글자와 판단을 그대로 둡니다.');
   // Text from a PDF or a mail can break every line at the edge of its page, and a line break ends a
-  // unit. {count, left, text}: how many lines that stop inside a sentence are joined, how many are not,
-  // and the text. Null if the lines are paragraphs, headlines or the rows of a table.
+  // unit. {count, left, headline, text}: how many lines that stop inside a sentence are joined, how many are
+  // not, whether the first of them can be a headline, and the text. Null if the lines are paragraphs,
+  // headlines or the rows of a table.
   function brokenLines(text) {
     const lines = text.split(/\r\n|[\n\r\u2028\u2029]/u);
     // The width of a Hangul syllable is 2. The other letters are 1 in a mail, and in print each has its own.
@@ -1900,19 +1903,22 @@
     };
     const joined = lines.map((line, i) => (joins.has(i - 1) ? line.trimStart() : line).replace(joins.has(i) ? /\s+$/u : /$^/u, '') +
       (joins.has(i) ? isCut(i) ? '' : ' ' : '\n')).join('').slice(0, -1);
-    return {count:joins.size, left:stopping.length - joins.size, text:joined};
+    // A headline as long as the lines looks like the start of the first sentence.
+    const first = widths.findIndex(own => own > 0);
+    const headline = joins.has(first) && !/[다요까죠][.!?]/u.test(lines[first]);
+    return {count:joins.size, left:stopping.length - joins.size, headline, text:joined};
   }
   // {box, preview, article, found, stale}: the offer below the article, the text that it was made from, and
   // the warning that this text is another one now.
   let joinOffer = null;
-  const isEdited = offer => !!offer && offer.preview.value !== offer.found.text;
+  // A preview without text is no correction. It would take the pasted article away.
+  const isEdited = offer => !!offer?.preview.value.trim() && offer.preview.value !== offer.found.text;
   // Offer to join the lines. The article changes only when the editor says so.
   function offerJoin() {
     const text = byId('article').value;
     // The editor can have corrected the preview.
     if (joinOffer?.article === text) return joinOffer.found;
-    joinOffer?.box.remove();
-    joinOffer = null;
+    dropJoined();
     const found = measured || blindReview ? null : brokenLines(text);
     if (!found) return null;
     const preview = node('textarea');
@@ -1925,7 +1931,7 @@
     const box = node('div', undefined, 'callout'), left = found.left ? '짧은 줄 ' + found.left + '곳은 제목일 수 있어 그대로 두었습니다. ' : '';
     box.id = 'join-lines';
     box.append(node('p', '문장 중간에서 줄이 바뀐 곳이 ' + (found.count + found.left) + '곳 있습니다. PDF나 메일에서 옮긴 글이면 문장이 조각난 채 검토 목록에 들어갑니다. ' +
-      left + '아래 글에서 띄어쓰기를 확인해 고친 뒤 이어 붙이세요. 그대로 두려면 이 안내를 지나치면 됩니다.'), label, preview,
+      left + (found.headline ? '첫 줄이 제목이면 미리 보기에서 본문과 줄을 나누세요. ' : '') + '아래 글에서 띄어쓰기를 확인해 고친 뒤 이어 붙이세요. 그대로 두려면 이 안내를 지나치면 됩니다.'), label, preview,
       button('줄바꿈을 이어 붙이기', () => {
         takeJoined();
         byId('article').dispatchEvent(new Event('input', {bubbles:true}));
@@ -1945,10 +1951,16 @@
     joinOffer = {box, preview, article:text, found, stale};
     return found;
   }
-  function takeJoined() {
-    byId('article').value = joinOffer.preview.value;
-    joinOffer.box.remove();
+  function dropJoined() {
+    joinOffer?.box.remove();
     joinOffer = null;
+  }
+  // The offer comes back if the editor then keeps the old article.
+  function takeJoined() {
+    const taken = joinOffer;
+    byId('article').value = taken.preview.value;
+    dropJoined();
+    return taken;
   }
   // Another text in the box above does not throw away a corrected preview.
   function keepJoined() {
@@ -1956,18 +1968,27 @@
     if (joinOffer) joinOffer.stale.hidden = !old;
     return old ? null : offerJoin();
   }
-  // After a no the same question does not come again.
+  // After a no the same question does not come again. Returns the offer whose text is taken.
   function askForCorrected() {
-    if (!isEdited(joinOffer) || !joinOffer.stale.hidden || joinOffer.refused === joinOffer.preview.value) return;
-    if (confirm('‘이어 붙인 글 미리 보기’에서 고친 글이 아직 본문에 들어가지 않았습니다. 고친 글로 검토 목록을 만들까요? 취소하면 지금 본문으로 만들고, 고친 글은 ‘검토할 기사’에 남겨 둡니다.')) takeJoined();
-    else joinOffer.refused = joinOffer.preview.value;
+    if (!isEdited(joinOffer) || !joinOffer.stale.hidden || joinOffer.refused === joinOffer.preview.value) return null;
+    if (confirm('‘이어 붙인 글 미리 보기’에서 고친 글이 아직 본문에 들어가지 않았습니다. 고친 글로 검토 목록을 만들까요? 취소하면 지금 본문으로 만들고, 고친 글은 ‘검토할 기사’에 남겨 둡니다.')) return takeJoined();
+    joinOffer.refused = joinOffer.preview.value;
+    return null;
+  }
+  // A work file has no place for the preview, but it keeps the draft of an article. An answer holds until
+  // the preview is corrected again. A preview of another text would replace the article in the file.
+  function savesCorrected() {
+    if (!isEdited(joinOffer) || !joinOffer.stale.hidden) return false;
+    const text = joinOffer.preview.value;
+    if (joinOffer.saved?.text !== text) joinOffer.saved = {text, yes:confirm('‘이어 붙인 글 미리 보기’에서 고친 글이 아직 본문에 들어가지 않았습니다. 고친 글도 작업 파일에 담을까요? 파일을 다시 열면 ‘검토할 기사’에 그 글이 나옵니다. 취소하면 고친 글을 빼고 저장합니다.')};
+    return joinOffer.saved.yes;
   }
   // Set while the button for the step back sends the form. Joining only the letters of the sources
   // leaves the article as it is, so its text does not tell the two states apart.
   let goingBack = false;
   byId('article-form').addEventListener('submit', event => {
     event.preventDefault();
-    if (!goingBack) askForCorrected();
+    const taken = goingBack ? null : askForCorrected();
     const typed = currentArticleDraft();
     if (!typed.trim()) return message('article-status', '검토할 기사를 붙여 넣으세요.', true);
     try {
@@ -1988,10 +2009,15 @@
           const {recovered, changed, lost} = carryDrafts(rows);
           const question = changeQuestion(changed, lost);
           if (question && !confirm(question)) {
+            if (taken) {
+              joinOffer = taken;
+              byId('article').after(taken.box);
+            }
             setArticleDraft(article);
             byId('workspace').hidden = false;
             showBlindNotice();
-            message('article-status', '기존 기사와 판단을 유지했습니다. 이전 작업을 보관하려면 작업 파일을 내려받으세요.');
+            message('article-status', '기존 기사와 판단을 유지했습니다. 이전 작업을 보관하려면 작업 파일을 내려받으세요.' +
+              (isEdited(joinOffer) ? ' 미리 보기에서 고친 글도 그대로 있습니다.' : ''));
             return;
           }
           drafts = recovered;
@@ -3002,8 +3028,11 @@
     if (!hasWork()) return message('file-status', '저장할 기사를 먼저 입력하세요.', true);
     try {
       const name = blindReview ? 'journal-work-' + blindReview.pairId + '-' + blindReview.slot + '.json' : fileName('journal-factcheck-work.json', '작업', article || currentArticleDraft());
-      download(JSON.stringify(currentWork(), null, 2), name, 'application/json');
-      message('file-status', '작업 파일 내려받기를 요청했습니다. 닫기 전에 파일이 저장됐는지 확인하세요.');
+      const corrected = savesCorrected() && {articleDraft:joinOffer.preview.value};
+      download(JSON.stringify({...currentWork(), ...corrected}, null, 2), name, 'application/json');
+      message('file-status', '작업 파일 내려받기를 요청했습니다. 닫기 전에 파일이 저장됐는지 확인하세요.' +
+        (corrected ? ' 미리 보기에서 고친 글은 파일을 다시 열면 ‘검토할 기사’에 나옵니다.'
+          : isEdited(joinOffer) ? ' 미리 보기에서 고친 글은 파일에 없습니다. 남기려면 ‘줄바꿈을 이어 붙이기’를 누른 뒤 다시 저장하세요.' : ''));
     } catch (err) { message('file-status', '작업 파일을 만들 수 없습니다. ' + err.message, true); }
   }
   function exportReviewInput() {
