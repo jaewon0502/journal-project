@@ -40,6 +40,9 @@ function open(t, suffix = '', configureWindow) {
   return {w, doc, el, set, snapshot, filename: () => filenames.at(-1), click: id => el(id).click()};
 }
 
+// The name of a file that was saved just now: words_2026-12-25_0205_작업.json
+const named = (words, end) => new RegExp('^' + words + String.raw`_\d{4}-\d\d-\d\d_\d{4}_` + end.replace('.', String.raw`\.`) + '$', 'u');
+
 test('판본이 있는 하위 화면은 구형 부모가 보낸 과제와 확인한 판본이 다른 과제를 열지 않는다', t => {
   const edition = 'ab'.repeat(32), replies = [], delivered = [];
   const host = {postMessage:(message, origin, transfer)=>replies.push({message,origin,transfer})};
@@ -124,7 +127,7 @@ test('정정한 문장의 한 위치를 선택해 기존 판정 없는 수정본
   p.el('revision-preview').dispatchEvent(new p.w.Event('toggle'));
   assert.equal(p.el('revision-preview-text').textContent,next);
   p.click('download-revision');
-  assert.equal(p.filename(),'journal-revision-draft.json');
+  assert.match(p.filename(), /_수정본\.json$/);
   const revised = JSON.parse(await p.snapshot());
   assert.equal(revised.article,next);
   assert.equal(revised.articleDraft,next);
@@ -229,14 +232,14 @@ test('발언만 확인한 기사의 공유본은 입력한 기사 주소와 근�
   const articleUrl = 'https://news.example/articles/56';
   p.set('share-article-url', articleUrl);
   p.click('export-share-report');
-  assert.equal(p.filename(), 'journal-factcheck-share.txt');
+  assert.match(p.filename(), named('journal', '공유본.txt'));
   const share = await p.snapshot();
   for (const marker of [scope, '기사 원문 · ' + articleUrl, '1. 발언 귀속 확인', '발언 내용 · 내용 미확인',
     '근거 지지율 산출 대기 (0/0)', '판정 완료율 0% (0/1)', reason, sources[0].excerpt, sources[0].url]) assert.ok(share.includes(marker), marker);
   assert.ok(!share.includes(article));
   p.click('export-report');
   const full = await p.snapshot();
-  assert.equal(p.filename(), 'journal-factcheck-result.txt');
+  assert.match(p.filename(), named('위원장은-공사가-끝났다-고-말했다', '결과.txt'));
   assert.ok(full.includes('검토 대상 원문\n' + article) && !full.includes(articleUrl));
   p.click('save-work');
   const saved = await p.snapshot();
@@ -245,7 +248,7 @@ test('발언만 확인한 기사의 공유본은 입력한 기사 주소와 근�
     p.set('share-article-url', value);
     p.click('export-share-report');
     assert.match(p.el('result-status').textContent, /HTTP 또는 HTTPS/);
-    assert.equal(p.filename(), 'journal-factcheck-work.json');
+    assert.match(p.filename(), named('위원장은-공사가-끝났다-고-말했다', '작업.json'));
   }
   await loadWorkspace(p, JSON.parse(saved));
   assert.equal(p.el('share-article-url').value, '');
@@ -1377,13 +1380,13 @@ test('먼저 연 큰 파일이 늦게 읽혀도 마지막으로 고른 기사를
   page.click('save-work');
   const initial = JSON.parse(await page.snapshot());
   let finishRead;
-  const early = {text: () => new Promise(resolve => { finishRead = resolve; })};
+  const early = {arrayBuffer: () => new Promise(resolve => { finishRead = resolve; })};
   const input = page.el('import-file');
   Object.defineProperty(input, 'files', {value: [early], configurable: true});
   input.dispatchEvent(new page.w.Event('change'));
   const chosen = {...initial, article:'두 번째로 고른 기사입니다.', articleDraft:'두 번째로 고른 기사입니다.'};
   await loadWorkspace(page, chosen);
-  finishRead(JSON.stringify(initial));
+  finishRead(new TextEncoder().encode(JSON.stringify(initial)));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.el('article').value, chosen.article);
 });
@@ -1528,7 +1531,7 @@ test('A/B 작업 파일은 편집 판단과 중립 표지만 이어 저장하고
     await loadWorkspace(editor, returned);
     assert.equal(editor.el('reason').value, '별도 근거를 확인 중이다.');
     editor.click('save-review-input');
-    assert.equal(editor.filename(), 'journal-independent-review.json');
+    assert.match(editor.filename(), /_독립평가용\.json$/);
     const clean = JSON.parse(await editor.snapshot());
     assert.ok(!Object.hasOwn(clean, 'blindReview'));
     assert.deepEqual(clean.receipts, []);
@@ -1567,7 +1570,7 @@ test('A/B 평가에서 원문을 편집 중인 작업을 다시 열고 되돌릴
   assert.match(page.el('review-status').textContent, /A\/B 표지를 해제/);
   assert.ok(page.el('blind-notice').hidden);
   page.click('save-work');
-  assert.equal(page.filename(), 'journal-factcheck-work.json');
+  assert.match(page.filename(), /_작업\.json$/);
   assert.ok(!Object.hasOwn(JSON.parse(await page.snapshot()), 'blindReview'));
 });
 
@@ -1587,7 +1590,7 @@ test('연습 기사나 표지 없는 기존 파일을 열면 이전 A/B 표지�
     await replace();
     assert.ok(page.el('blind-notice').hidden);
     page.click('save-work');
-    assert.equal(page.filename(), 'journal-factcheck-work.json');
+    assert.match(page.filename(), /_작업\.json$/);
     const raw = await page.snapshot();
     assert.ok(!Object.hasOwn(JSON.parse(raw), 'blindReview'));
     assert.ok(!raw.includes('private-version'));

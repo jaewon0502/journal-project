@@ -100,7 +100,7 @@ for (const {name, article, query, lines, locator} of examples) {
     assert.equal(work.sources[0].locator, locator);
     assert.deepEqual(work.receipts[0].sourceIds, [work.sources[0].id]);
     const report = await p.save('export-report');
-    assert.ok(report.includes(excerpt)); assert.ok(report.includes(locator));
+    assert.ok(report.includes(excerpt.split('\n').map(line => '> ' + line).join('\n'))); assert.ok(report.includes(locator));
     const packet = await p.save('save-review-input');
     const independent = editor(t);
     await independent.importFile(packet);

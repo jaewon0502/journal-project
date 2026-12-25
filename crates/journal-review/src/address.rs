@@ -100,12 +100,9 @@ type NormalizeFile<'a> = &'a mut dyn FnMut(&str, &str) -> String;
 fn document_params(query: &str, fragment: bool, normalize_file: NormalizeFile) -> String {
     let mut kept = Pairs::new();
     for (key, value) in pairs(query) {
-        if re!(r"^(?:utm_.*|gclid|fbclid|page|pageNo|token|access_token|signature|expires)$", "iu").test(&key)
-            || re!(
-                r"^(?:x-(?:amz|goog)-(?:algorithm|credential|date|expires|signature|signedheaders)|x-amz-(?:security-token|content-sha256)|AWSAccessKeyId|GoogleAccessId)$",
-                "iu"
-            )
-            .test(&key)
+        if re!(r"^(?:utm_.*|gclid|fbclid|page|pageNo)$", "iu").test(&key)
+            || grants_access(&key)
+            || belongs_to_a_signature(&key)
             || (fragment && (is_view_parameter(&key) || re!(r"^(?:section|anchor|tab)$", "iu").test(&key)))
         {
             continue;
@@ -115,6 +112,66 @@ fn document_params(query: &str, fragment: bool, normalize_file: NormalizeFile) -
     }
     kept.sort_by(|a, b| compare(&a.0, &b.0));
     query_text(&kept)
+}
+
+/// A token or a signature: whoever has the address can open the document with it.
+fn grants_access(key: &str) -> bool {
+    re!(r"^(?:token|access_token|signature|x-(?:amz|goog)-signature|x-amz-security-token)$", "iu").test(key)
+}
+
+/// What a signed address holds beside its signature.
+fn belongs_to_a_signature(key: &str) -> bool {
+    re!(
+        r"^(?:expires|x-(?:amz|goog)-(?:algorithm|credential|date|expires|signedheaders)|x-amz-content-sha256|AWSAccessKeyId|GoogleAccessId)$",
+        "iu"
+    )
+    .test(key)
+}
+
+/// The address without its token or signature, or `None` if it has none. The rest stays as written.
+pub fn without_access(address: &str) -> Option<String> {
+    let (address, fragment) = cut(address, '#');
+    let (path, query) = cut(address, '?');
+    let open_query = query.and_then(fields_without_access);
+    // A route in the fragment can have a query of its own.
+    let open_fragment = fragment.and_then(|route| {
+        if route.contains('?') { without_access(route) } else { fields_without_access(route) }
+    });
+    if open_query.is_none() && open_fragment.is_none() {
+        return None;
+    }
+    let part = |mark: char, open: Option<String>, written: Option<&str>| {
+        let fields = open.or(written.map(str::to_owned)).filter(|fields| !fields.is_empty());
+        fields.map(|fields| format!("{mark}{fields}")).unwrap_or_default()
+    };
+    Some(format!("{path}{}{}", part('?', open_query, query), part('#', open_fragment, fragment)))
+}
+
+fn cut(text: &str, mark: char) -> (&str, Option<&str>) {
+    text.split_once(mark).map_or((text, None), |(before, after)| (before, Some(after)))
+}
+
+fn fields_without_access(fields: &str) -> Option<String> {
+    let fields: Vec<_> = fields.split('&').map(|field| (field, pairs(field).pop())).collect();
+    let is_signed =
+        fields.iter().flat_map(|(_, pair)| pair).any(|(key, value)| !value.is_empty() && grants_access(key));
+    let mut changed = is_signed;
+    let mut kept = vec![];
+    for (field, pair) in fields {
+        let (key, value) = pair.unwrap_or_default();
+        if is_signed && (grants_access(&key) || belongs_to_a_signature(&key)) {
+            continue;
+        }
+        // The address of a viewer can hold the signed address of a file.
+        match Some(&value).filter(|value| value.contains("://")).and_then(|value| without_access(value)) {
+            Some(file) => {
+                changed = true;
+                kept.push(query_text(&[(key, file)]));
+            }
+            None => kept.push(field.to_owned()),
+        }
+    }
+    changed.then(|| kept.join("&"))
 }
 
 fn is_view_parameter(key: &str) -> bool {
@@ -336,6 +393,44 @@ mod tests {
             ("https://a.example/web/2026/https://b.example/1", "a.example/web/2026/https://b.example/1"),
         ] {
             assert_eq!(address(url), own, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_token_or_a_signature_is_left_out_and_the_rest_stays() {
+        for (signed, open) in [
+            ("https://a.example/f.pdf?id=3&token=abc", "https://a.example/f.pdf?id=3"),
+            ("https://a.example/f.pdf?token=abc#page=3", "https://a.example/f.pdf#page=3"),
+            (
+                "https://b.example/명단.pdf?X-Amz-Date=1&name=%EA%B0%80&X-Amz-Credential=K&X-Amz-Signature=ff",
+                "https://b.example/명단.pdf?name=%EA%B0%80",
+            ),
+            ("https://c.example/f?Expires=9&GoogleAccessId=k&Signature=s%2B&v=2", "https://c.example/f?v=2"),
+            ("https://d.example/#access_token=abc", "https://d.example/"),
+            ("https://d.example/app#/view/3?token=abc&lang=ko", "https://d.example/app#/view/3?lang=ko"),
+            (
+                "https://v.example/view?file=https%3A%2F%2Fa.example%2Ff.pdf%3Ftoken%3Dabc&z=1",
+                "https://v.example/view?file=https%3A%2F%2Fa.example%2Ff.pdf&z=1",
+            ),
+        ] {
+            assert_eq!(without_access(signed).as_deref(), Some(open), "{signed}");
+            assert_eq!(address(signed), address(open));
+            assert_eq!(without_access(open), None, "{open}");
+        }
+    }
+
+    #[test]
+    fn an_ordinary_address_holds_no_access() {
+        for url in [
+            "https://a.example/view.do?id=31&page=2&utm_source=mail",
+            "https://a.example/list?expires=2026-12-31",
+            "https://a.example/list?token=",
+            "https://a.example/tokens/signature?tokenId=3&q=token",
+            "https://a.example/a?&b=%zz&&c",
+            "https://a.example/a#token",
+            "",
+        ] {
+            assert_eq!(without_access(url), None, "{url}");
         }
     }
 

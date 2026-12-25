@@ -8,7 +8,8 @@
 // index and `**` for any number of them. `$order` is the order of the keys of an object.
 // "fn" limits an entry to one function. "needs" is the path of a second place that must differ in the
 // same call: a receipt may be missing because the sentence was cut differently, and only then.
-// "says" is a text that the answer of Rust must hold in that place.
+// "says" is a text that the answer of Rust must hold in that place, and "asks" one that the arguments
+// of the call must hold.
 // A checksum stored in a file can never be meant.
 //
 // compare.cjs and bridge.cjs give every differing place of every call to `check`. A call
@@ -19,15 +20,16 @@ const {modules} = require('./codec.cjs');
 
 const file = process.env.INTENDED || path.join(__dirname, 'intended.json');
 const entries = JSON.parse(fs.readFileSync(file, 'utf8')).map((entry, i) => {
-  const {item, module, fn, path: pattern, needs, says, reason, ...others} = entry, [start, ...names] = String(pattern).split('.');
+  const {item, module, fn, path: pattern, needs, says, asks, reason, ...others} = entry, [start, ...names] = String(pattern).split('.');
   const wrong = !['number', 'string'].includes(typeof item) || !/^\w+$/.test(item) ? 'item' : !modules.includes(module) ? 'module' : !/\S/.test(reason ?? '') ? 'reason'
     : !(start === 'result' || ['throws', 'untyped', 'crash'].includes(pattern)) ? 'path'
     : needs !== undefined && !/^result\.[^*]/.test(needs) ? 'needs'
     : says !== undefined && !(typeof says === 'string' && says.trim()) ? 'says'
+    : asks !== undefined && !(typeof asks === 'string' && asks) ? 'asks'
     // Such a path would accept every answer.
     : names.includes('**') && names.every(name => /^\*+$/.test(name)) ? 'path' : Object.keys(others)[0];
   if (wrong) throw new Error(`${file}: entry ${i + 1} has a wrong ${wrong}`);
-  return {item, module, fn, pattern: [start, ...names], needs: needs?.split('.'), says, used: false};
+  return {item, module, fn, pattern: [start, ...names], needs: needs?.split('.'), says, asks, used: false};
 });
 
 const fits = ([name, ...later], at) => name === undefined ? !at.length
@@ -72,13 +74,13 @@ const total = new Map();
 let paths;
 // Whether every place of this call has an entry. `line` counts from 1 in the file of calls.
 // Every place goes to the file PATHS.
-function check(line, {module, fn}, found) {
+function check(line, {module, fn, args}, found) {
   if (process.env.PATHS && paths === undefined) {
     paths = fs.openSync(process.env.PATHS, 'w');
     fs.writeSync(paths, 'item\tfunction\tline\tplace\tjs\trust\n');
   }
-  const met = ({needs, says}, rust) => (!needs || found.some(({at}) => fits(needs, at))) &&
-    (!says || (JSON.stringify(rust) ?? '').includes(says));
+  const holds = (value, text) => !text || (JSON.stringify(value) ?? '').includes(text);
+  const met = ({needs, says, asks}, rust) => (!needs || found.some(({at}) => fits(needs, at))) && holds(rust, says) && holds(args, asks);
   return found.map(({at, js, rust}) => {
     const entry = entries.find(e => e.module === module && (!e.fn || e.fn === fn) && fits(e.pattern, at) && met(e, rust));
     if (entry) entry.used = true;

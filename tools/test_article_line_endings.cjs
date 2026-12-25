@@ -30,7 +30,7 @@ async function open(t, work) {
   w.HTMLAnchorElement.prototype.click = () => {};
   for (const script of w.document.querySelectorAll('script[src]')) w.eval(reader(script.getAttribute('src')));
   const input = el('import-file');
-  Object.defineProperty(input,'files',{value:[{text:async()=>JSON.stringify(work)}]});
+  Object.defineProperty(input,'files',{value:[{arrayBuffer:async()=>new TextEncoder().encode(JSON.stringify(work))}]});
   input.dispatchEvent(new w.Event('change'));
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(el('file-status').textContent,/작업 파일을 열었습니다/);

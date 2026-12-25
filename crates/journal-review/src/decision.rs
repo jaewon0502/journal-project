@@ -83,6 +83,19 @@ pub enum RefusalKind {
 pub struct Refusal {
     pub kind: RefusalKind,
     pub error: Error,
+    /// The field of [`DecisionInput`] to look at, by its name in the page.
+    pub field: Option<&'static str>,
+}
+
+/// Names the field that a check is about. The name that is nearest to the check stands.
+trait At {
+    fn at(self, field: &'static str) -> Self;
+}
+
+impl<T> At for Result<T, Refusal> {
+    fn at(self, field: &'static str) -> Self {
+        self.map_err(|refusal| Refusal { field: refusal.field.or(Some(field)), ..refusal })
+    }
 }
 
 impl RefusalKind {
@@ -90,7 +103,7 @@ impl RefusalKind {
         Err(self.with(Error::Refused(message.into())))
     }
     fn with(self, error: Error) -> Refusal {
-        Refusal { kind: self, error }
+        Refusal { kind: self, error, field: None }
     }
 }
 
@@ -131,21 +144,23 @@ pub(crate) fn judge(
     catalog: &Catalog,
 ) -> Result<Judgment, Refusal> {
     if decision.acknowledged != Field::Given(true) {
-        return Input.refuse("원문과 판단 범위를 직접 확인했다는 표시가 필요합니다.");
+        return Input.refuse("원문과 판단 범위를 직접 확인했다는 표시가 필요합니다.").at("acknowledged");
     }
     let choose_status = "이 구간의 발언·평가·사실 범위를 구분하는 처리를 선택하세요.";
-    let Some(status) = decision.status.get().copied() else { return Input.refuse(choose_status) };
+    let Some(status) = decision.status.get().copied() else {
+        return Input.refuse(choose_status).at("status");
+    };
     if !allowed.contains(&status) {
-        return WordRule.refuse(choose_status);
+        return WordRule.refuse(choose_status).at("status");
     }
     if !nonblank(decision.reason.text()) {
-        return Input.refuse("판단 이유 또는 추가로 확인할 내용을 적으세요.");
+        return Input.refuse("판단 이유 또는 추가로 확인할 내용을 적으세요.").at("reason");
     }
     let Some(source_ids) = known_ids(&decision.source_ids, catalog) else {
-        return MissingSource.refuse("목록에서 확인한 근거를 다시 선택하세요.");
+        return MissingSource.refuse("목록에서 확인한 근거를 다시 선택하세요.").at("sourceIds");
     };
     if source_ids.is_empty() && !matches!(status, Status::Opinion | Status::Held | Status::NoClaim) {
-        return MissingSource.refuse("직접 확인한 원자료를 하나 이상 선택하세요.");
+        return MissingSource.refuse("직접 확인한 원자료를 하나 이상 선택하세요.").at("sourceIds");
     }
     // 군 통계에 따르면 …: that record is enough. An older verdict on such words can hold two sources.
     let two_sources = decision.reported_fact_checked == Field::Given(true)
@@ -153,21 +168,23 @@ pub(crate) fn judge(
     let speech = matches!(status, Status::Fact | Status::Mixed)
         && (needs_another_source(text) || two_sources && reports_speech(text));
     if matches!(status, Status::Fact | Status::Mixed) {
-        require_fitting_tick(decision, speech)?;
+        require_fitting_tick(decision, speech).at("contentSourceIds")?;
     }
     let verdict = match status {
         Status::Fact if speech => {
-            require_reported_fact(text)?;
-            Verdict::Fact { reported: Some(reported_fact(decision, catalog, &source_ids)?) }
+            require_reported_fact(text).at("status")?;
+            let reported = reported_fact(decision, catalog, &source_ids).at("contentSourceIds")?;
+            Verdict::Fact { reported: Some(reported) }
         }
         Status::Mixed if speech => {
             let fact = fact_range(text, decision)?;
             let opinion = opinion_range(text, &fact, decision)?;
-            require_reported_spans(text, &fact, &opinion)?;
+            require_reported_spans(text, &fact, &opinion).at("factSpan")?;
+            let reported = reported_fact(decision, catalog, &source_ids).at("contentSourceIds")?;
             Verdict::Mixed {
                 fact_span: text[fact].to_owned(),
                 opinion_span: text[opinion].to_owned(),
-                reported: Some(reported_fact(decision, catalog, &source_ids)?),
+                reported: Some(reported),
             }
         }
         Status::Fact => Verdict::Fact { reported: None },
@@ -175,23 +192,27 @@ pub(crate) fn judge(
         Status::Held => Verdict::Held,
         Status::NoClaim if is_byline_or_credit(text) => Verdict::NoClaim,
         Status::NoClaim => {
-            return WordRule.refuse(
-                "기자 이름·사진 출처·연락처만 적은 줄이 아니면 확인할 주장이 있습니다. 다른 판단을 고르세요.",
-            );
+            return WordRule
+                .refuse(
+                    "기자 이름·사진 출처·연락처만 적은 줄이 아니면 확인할 주장이 있습니다. 다른 판단을 고르세요.",
+                )
+                .at("status");
         }
-        Status::Attribution => Verdict::Attribution(check_content(text, decision, catalog, &source_ids)?),
+        Status::Attribution => {
+            Verdict::Attribution(check_content(text, decision, catalog, &source_ids).at("contentStatus")?)
+        }
         Status::Contradicted => Verdict::Contradicted { correction: checked_correction(text, decision)? },
         Status::Partial | Status::Mixed => {
             let fact = fact_range(text, decision)?;
-            checked_clause(text, &fact).map_err(|error| WordRule.with(error))?;
+            checked_clause(text, &fact).map_err(|error| WordRule.with(error)).at("factSpan")?;
             let fact_span = text[fact.clone()].to_owned();
             if status == Status::Mixed {
-                let opinion_span = opinion_span(text, &fact, decision)?;
+                let opinion_span = opinion_span(text, &fact, decision).at("opinionSpan")?;
                 Verdict::Mixed { fact_span, opinion_span, reported: None }
             } else {
                 let remaining_spans = unchecked_parts(text, &fact);
                 if !remaining_spans.iter().any(|span| re!(r"[\p{L}\p{N}]").test(span)) {
-                    return Input.refuse("미확인 주장이 남는 구간을 구별하세요.");
+                    return Input.refuse("미확인 주장이 남는 구간을 구별하세요.").at("factSpan");
                 }
                 Verdict::Partial { fact_span, remaining_spans }
             }
@@ -207,22 +228,27 @@ fn checked_correction(text: &str, decision: &DecisionInput) -> Result<Option<Str
         return Ok(None);
     }
     let checked = decision.correction_checked == Field::Given(true);
-    if !checked || !nonblank(correction) || trim(correction) == trim(text) {
+    let is_new = nonblank(correction) && trim(correction) != trim(text);
+    if !checked || !is_new {
         return Input
-            .refuse("원문과 다른 정정 문구를 입력하고 근거가 정정 문구 전체를 지지하는지 확인하세요.");
+            .refuse("원문과 다른 정정 문구를 입력하고 근거가 정정 문구 전체를 지지하는지 확인하세요.")
+            .at(if is_new { "correctionChecked" } else { "correction" });
     }
     Ok(Some(correction.to_owned()))
 }
 
 fn fact_range(text: &str, decision: &DecisionInput) -> Result<Range<usize>, Refusal> {
-    strict_span(text, &decision.fact_span, "확인한 사실 구절").map_err(|error| Input.with(error))
+    strict_span(text, &decision.fact_span, "확인한 사실 구절")
+        .map_err(|error| Input.with(error))
+        .at("factSpan")
 }
 
 fn opinion_range(text: &str, fact: &Range<usize>, decision: &DecisionInput) -> Result<Range<usize>, Refusal> {
-    let opinion =
-        strict_span(text, &decision.opinion_span, "평가 구절").map_err(|error| Input.with(error))?;
+    let opinion = strict_span(text, &decision.opinion_span, "평가 구절")
+        .map_err(|error| Input.with(error))
+        .at("opinionSpan")?;
     if fact.start < opinion.end && opinion.start < fact.end {
-        return Input.refuse("사실과 평가 구절이 겹칩니다.");
+        return Input.refuse("사실과 평가 구절이 겹칩니다.").at("opinionSpan");
     }
     Ok(opinion)
 }
@@ -273,8 +299,13 @@ fn check_content(
     if status == ContentStatus::Unverified {
         return Ok(Content::Unverified);
     }
-    if decision.content_checked != Field::Given(true) || !nonblank(decision.content_reason.text()) {
-        return Input.refuse("발언 내용의 범위와 판단 이유를 확인하세요.");
+    let has_reason = nonblank(decision.content_reason.text());
+    if decision.content_checked != Field::Given(true) || !has_reason {
+        return Input.refuse("발언 내용의 범위와 판단 이유를 확인하세요.").at(if has_reason {
+            "contentChecked"
+        } else {
+            "contentReason"
+        });
     }
     let reason = decision.content_reason.text().to_owned();
     if status == ContentStatus::Opinion {
@@ -294,9 +325,11 @@ fn check_content(
     };
     let Some(source_ids) = known_ids(&decision.content_source_ids, catalog).filter(|ids| !ids.is_empty())
     else {
-        return MissingSource.refuse("발언의 내용 자체를 확인한 별도의 원자료를 선택하세요.");
+        return MissingSource
+            .refuse("발언의 내용 자체를 확인한 별도의 원자료를 선택하세요.")
+            .at("contentSourceIds");
     };
-    require_independent(&source_ids, speech_ids, catalog)?;
+    require_independent(&source_ids, speech_ids, catalog).at("contentSourceIds")?;
     Ok(match claim {
         Some(claim) => Content::Contradicted { reason, source_ids, claim },
         None => Content::Supported { reason, source_ids },
@@ -559,5 +592,53 @@ mod tests {
         assert_eq!(speech("opinion", &[]), Some(WordRule));
         assert_eq!(speech("supported", &[]), Some(MissingSource));
         assert_eq!(speech("supported", &["copy"]), Some(Independence));
+    }
+
+    /// The page moves to this field and marks it.
+    #[test]
+    fn a_refusal_names_the_field() {
+        let field = |text: &str, fields: serde_json::Value| {
+            let mut input = json!({"acknowledged": true, "reason": "대조했다", "sourceIds": ["speech"]});
+            if let (Some(input), Some(fields)) = (input.as_object_mut(), fields.as_object()) {
+                input.extend(fields.clone());
+            }
+            let judged = judge(text, &Status::ALL, &DecisionInput::read(&input), &catalog());
+            judged.err().map(|refusal| refusal.field.unwrap_or("none"))
+        };
+        let plain = "예산은 3억 원이고 의회는 무책임하다.";
+        for (fields, expected) in [
+            (json!({"status": "fact"}), None),
+            (json!({"status": "fact", "acknowledged": false}), Some("acknowledged")),
+            (json!({"status": "unknown"}), Some("status")),
+            (json!({"status": "no-claim"}), Some("status")),
+            (json!({"status": "fact", "reason": ""}), Some("reason")),
+            (json!({"status": "fact", "sourceIds": []}), Some("sourceIds")),
+            (json!({"status": "partial"}), Some("factSpan")),
+            (json!({"status": "partial", "factSpan": "예산은 3억"}), Some("factSpan")),
+            (json!({"status": "mixed", "factSpan": "예산은 3억 원이고"}), Some("opinionSpan")),
+            (
+                json!({"status": "mixed", "factSpan": "의회는 무책임하다", "opinionSpan": "예산은 3억 원이고"}),
+                Some("opinionSpan"),
+            ),
+            (
+                json!({"status": "contradicted", "correction": "예산은 2억 원이다."}),
+                Some("correctionChecked"),
+            ),
+            (
+                json!({"status": "contradicted", "correction": plain, "correctionChecked": true}),
+                Some("correction"),
+            ),
+        ] {
+            assert_eq!(field(plain, fields.clone()), expected, "{fields}");
+        }
+        let speech = "시장은 “참여자는 50명이다.”라고 말했다.";
+        let content = json!({"status": "attribution", "contentStatus": "supported"});
+        assert_eq!(field(speech, content), Some("contentReason"));
+        let content =
+            json!({"status": "attribution", "contentStatus": "supported", "contentReason": "대조했다"});
+        assert_eq!(field(speech, content), Some("contentChecked"));
+        assert_eq!(field(speech, json!({"status": "fact"})), Some("contentSourceIds"));
+        let told = json!({"status": "fact", "reportedFactChecked": true, "contentSourceIds": ["copy"]});
+        assert_eq!(field(speech, told), Some("contentSourceIds"));
     }
 }

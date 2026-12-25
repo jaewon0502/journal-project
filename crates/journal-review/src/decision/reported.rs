@@ -7,7 +7,7 @@
 use super::RefusalKind::{Input, MissingSource, RepeatedSpeech, WordRule};
 use super::settled::{require_settled, tells_an_act};
 use super::{
-    DecisionInput, EXPECTATION, Refusal, SWAPPED, is_denied, is_estimate, is_expectation, is_question,
+    At, DecisionInput, EXPECTATION, Refusal, SWAPPED, is_denied, is_estimate, is_expectation, is_question,
     known_ids, refuse_denial, refuse_estimate, require_assertion, require_independent, unify_quotation_marks,
 };
 use crate::loose::Field;
@@ -33,7 +33,8 @@ pub(super) fn require_fitting_tick(decision: &DecisionInput, speech: bool) -> Re
     let ticked = decision.reported_fact_checked == Field::Given(true);
     if speech && !ticked {
         let chosen = decision.content_source_ids.get().is_some_and(|ids| !ids.is_empty());
-        return Input.refuse(if chosen { OTHER_SOURCE } else { NO_CONTENT_SOURCE });
+        let refusal = Input.refuse(if chosen { OTHER_SOURCE } else { NO_CONTENT_SOURCE });
+        return if chosen { refusal.at("reportedFactChecked") } else { refusal };
     }
     if !speech && (ticked || decision.content_source_ids.get().is_some_and(|ids| !ids.is_empty())) {
         return Input.refuse(
@@ -57,10 +58,12 @@ pub(super) fn reported_fact(
         && !record_checked
     {
         // A word rule, so that a receipt from before a change of the rules stays readable.
-        return WordRule.refuse(format!(
-            "‘{}’ 자료에 말한 사람이나 발표가 나옵니다. 말을 다시 전한 글이면 다른 자료를 고르고, 사실을 직접 적은 기록이면 그렇게 확인했다고 표시하세요.",
-            trim(&source.heading())
-        ));
+        return WordRule
+            .refuse(format!(
+                "‘{}’ 자료에 말한 사람이나 발표가 나옵니다. 말을 다시 전한 글이면 다른 자료를 고르고, 사실을 직접 적은 기록이면 그렇게 확인했다고 표시하세요.",
+                trim(&source.heading())
+            ))
+            .at("contentRecordChecked");
     }
     Ok(ReportedFact { content_source_ids, record_checked })
 }
@@ -172,7 +175,9 @@ pub(crate) fn require_reported_spans(
         // An act of the article itself belongs to the fact. A demand can be the judgment.
         let is_judgment = |clause: &Clause| clause.kind == Kind::Nonfactual && clause.place != Place::Frame;
         let mut inside = clauses.iter().filter(|c| c.range.start < own.end && own.start < c.range.end);
-        if !holds(text, fact, own)? && !(holds(text, opinion, own)? && inside.all(is_judgment)) {
+        if !holds(text, fact, own)?
+            && !(holds(text, opinion, own).at("opinionSpan")? && inside.all(is_judgment))
+        {
             return outside(&text[own.clone()]);
         }
     }
@@ -180,7 +185,7 @@ pub(crate) fn require_reported_spans(
     for clause in &clauses {
         let words = &text[clause.range.clone()];
         let in_fact = holds(text, fact, &clause.range)?;
-        let in_opinion = holds(text, opinion, &clause.range)?;
+        let in_opinion = holds(text, opinion, &clause.range).at("opinionSpan")?;
         if clause.place == Place::Frame {
             continue;
         }

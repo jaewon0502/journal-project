@@ -1,5 +1,5 @@
 use crate::{Answer, Args, Failure, value};
-use journal_review::address::{is_mock, pdf_page_in_locator, source_target};
+use journal_review::address::{is_mock, pdf_page_in_locator, source_target, without_access};
 use journal_review::clock::Timestamp;
 use journal_review::decision::{
     DecisionInput, can_hold_another_source, needs_another_source, needs_record_check, retold_speech_caution,
@@ -7,7 +7,7 @@ use journal_review::decision::{
 use journal_review::error::Error;
 use journal_review::filing::{FilingSource, filing_source_caution};
 use journal_review::numbers::{NumberCheck, article_year, unsupported_numbers};
-use journal_review::receipt::{SOURCES_CHANGED, SavedReceipt, decide};
+use journal_review::receipt::{SOURCES_CHANGED, SavedReceipt, decide, refused_field};
 use journal_review::report::{Row, marked_sources, prepare};
 use journal_review::source::{Catalog, Source, SourceInput, same_source_document, validate_pdf_binding};
 use journal_review::study::keep_measured_rules;
@@ -36,6 +36,10 @@ pub fn call(name: &str, args: Args) -> Answer {
             let now = Timestamp(args.typed(3)?);
             value(decide(&args.typed::<Row>(0)?, &decision, &catalog, now)?)
         }
+        "refusedField" => {
+            let catalog = Catalog::read(args.value(2))?;
+            value(refused_field(&args.typed::<Row>(0)?, &DecisionInput::read(args.value(1)), &catalog))
+        }
         "markedSources" => {
             let article: String = args.typed(0)?;
             value(marked_sources(&article, &Catalog::read(args.value(1))?, &args.typed(2)?))
@@ -56,6 +60,7 @@ pub fn call(name: &str, args: Args) -> Answer {
             validate_pdf_binding(&hash, &args.typed(1)?)?;
             Ok(json!({"$undefined": true}))
         }
+        "withoutAccess" => value(args.value(0).as_str().and_then(without_access)),
         "isMock" => value(is_mock_source(args.value(0))),
         "pdfPageInLocator" => {
             value(pdf_page_in_locator(&args.typed::<String>(0)?, &args.typed::<String>(1)?))

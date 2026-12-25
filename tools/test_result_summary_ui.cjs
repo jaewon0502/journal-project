@@ -84,7 +84,7 @@ test('결과 화면과 TXT는 같은 요약으로 시작하고, 정해진 순서
   ];
   assert.deepEqual(shown(p), expected);
   const text = split(await p.file('export-report'));
-  assert.deepEqual(text.head, ['기사 팩트체크 검토 결과', '검토자가 입력한 판단 기록', '']);
+  assert.deepEqual(text.head, ['기사 팩트체크 검토 결과', '검토자가 입력한 판단 기록', '화면 버전 ' + p.text('version'), '']);
   assert.deepEqual(text.summary, expected);
   // On the page the summary stands before everything else of the result.
   const panel = [...p.el('result-panel').children].filter(part => !part.hidden);
@@ -117,7 +117,7 @@ test('요약 뒤의 기록은 전과 같은 글이고, 수치 안내는 화면�
   const record = rest.join('\n').split('\n2. ')[1].split('\n\n3. ')[0].split('\n');
   assert.deepEqual(record.filter(line => !line.startsWith('기록 시각')), ['원자료와 충돌', cases[1][0],
     '근거와 대조한 수정 문구 · 개장식 참여자는 51명이었다.', '판단 이유 · 자료와 대조했다.',
-    '근거 · 개장식 명부 · 확정본 · 1쪽', roll.url, roll.excerpt,
+    '근거 · 개장식 명부 · 확정본 · 1쪽', roll.url, '> ' + roll.excerpt,
     '선택한 발췌에서 찾지 못한 수치 · 50명', '이것만으로 틀렸다고 할 수는 없습니다. 같은 항목의 수치와 증감 방향을 원자료에서 확인하세요.']);
   assert.match(p.record(2).textContent, /선택한 발췌에서 찾지 못한 수치 · 50명이것만으로 틀렸다고/);
   assert.match(p.record(14).textContent, /내용 근거 · 선택한 발췌에서 찾지 못한 수치 · 6명/);
@@ -131,7 +131,7 @@ test('공유본의 요약에는 첫 줄과 기사 문장 대신 위치를 적는
   const p = open(t);
   await load(p, full());
   const text = await p.file('export-share-report'), {head, summary} = split(text);
-  assert.match(head[2], /^공유본 · /);
+  assert.match(head[3], /^공유본 · /);
   assert.match(p.text('share-report'), /기사 날짜는 그대로 실립니다/);
   for (const [sentence] of cases) assert.ok(!text.includes(sentence), sentence);
   assert.ok(!summary.some(line => line.startsWith('첫 줄')));
