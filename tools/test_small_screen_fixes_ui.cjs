@@ -81,6 +81,9 @@ test('검토 중인 문장은 화면 위에 남되 높이를 제한하고, 키�
   // The same height stays free above a focused field.
   const height = sentence.match(/max-height:(min\([^)]*\))/u)[1];
   assert.ok(screen.includes('#decision-form:focus-within){scroll-padding-top:' + height), screen);
-  assert.equal(css.split('position:sticky').length, 2);
+  // The sentence stays beside the source form as well, with the same limits.
+  const target = screen.match(/#finding-for\{([^}]*)\}/u)?.[1] || '';
+  for (const rule of [/position:sticky/, /top:0/, /max-height:min\(/, /overflow:auto/]) assert.match(target, rule);
+  assert.equal(css.split('position:sticky').length, 3);
   assert.doesNotMatch(css, /scroll-behavior/);
 });
