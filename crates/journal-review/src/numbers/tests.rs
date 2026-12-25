@@ -1761,6 +1761,45 @@ fn a_row_under_a_merged_cell_bears_its_label() {
     ]);
 }
 
+/// Minutes count the voters, 23인, and an article counts their votes, 23표.
+#[test]
+fn a_vote_is_one_voter() {
+    let minutes = "재석 45인, 찬성 23인, 반대 20인, 기권 2인으로 가결되었음을 선포합니다.";
+    expect(&[
+        ("개정안은 찬성 23표, 반대 20표, 기권 2표로 가결됐다.", minutes, ""),
+        ("개정안은 찬성 20표, 반대 23표로 부결됐다.", minutes, "20표:other-item, 23표:other-item"),
+        ("개정안은 찬성 25표로 가결됐다.", minutes, "25표:missing"),
+        ("의원 23명이 찬성했다.", "찬성 23표, 반대 20표", ""),
+        ("김 후보는 1만2,345표를 얻었다.", "후보자별 득표수 김 후보 12,345표", ""),
+    ]);
+}
+
+/// The usual line of a press release: one item, one rate against last month, one against last year.
+#[test]
+fn a_second_rate_of_one_item_keeps_its_name() {
+    let prices = "소비자물가지수는 전월대비 0.1% 상승, 전년동월대비 2.1% 상승";
+    let more =
+        "소비자물가지수는 전월대비 0.1% 상승, 전년동월대비 2.1% 상승, 생활물가지수는 전년동월대비 2.6% 상승";
+    let turned = "소비자물가지수는 전년동월대비 2.1% 상승, 전월대비 0.1% 상승";
+    let exports = "수출은 전월대비 1.1% 감소하였으나, 전년동월대비 3.7% 증가";
+    let both = "수출은 전년동월대비 1.1% 감소, 수입은 전년동월대비 3.7% 증가";
+    expect(&[
+        ("소비자물가는 2.1% 올랐다.", prices, ""),
+        ("소비자물가는 0.1% 올랐다.", prices, ""),
+        ("소비자물가는 1년 전보다 2.1% 올랐다.", prices, ""),
+        ("소비자물가 상승률은 2.1%였다.", turned, ""),
+        ("소비자물가는 2.1% 올랐다.", turned, ""),
+        ("소비자물가는 전월보다 2.1% 올랐다.", prices, "2.1%:other-item"),
+        ("소비자물가는 2.1% 올랐다.", more, ""),
+        ("생활물가는 2.6% 올랐다.", more, ""),
+        ("소비자물가는 2.6% 올랐다.", more, "2.6%:other-item"),
+        ("수출은 3.7% 늘었다.", exports, ""),
+        // The name of another item still ends the first one.
+        ("수출은 3.7% 늘었다.", both, "3.7%:other-item"),
+        ("수입은 3.7% 늘었다.", both, ""),
+    ]);
+}
+
 #[test]
 fn a_rate_belongs_to_the_time_that_it_is_measured_against() {
     let month = "소비자물가지수는 114.20으로 전년동월대비 2.7% 상승, 전월대비 0.4% 하락";
@@ -2179,6 +2218,11 @@ fn a_score_can_be_written_from_either_side() {
         ("해솔FC는 가람시티를 3-1로 이겼다.", "해솔FC 2-1 가람시티", "3-1:missing"),
         ("해솔FC는 가람시티를 3대2로 꺾었다.", "해솔FC 2-1로 승리", "3대2:missing"),
         ("해솔FC는 가람시티와 1-1로 비겼다.", "해솔FC 2 : 1 가람시티", "1-1:missing"),
+        // No winner is counted from the scores: one 2-1 is no 1-0, and neither is a date or a clock time.
+        ("해솔FC는 가람시티를 1-0으로 꺾었다.", "해솔FC는 가람시티에 2-1로 이겼다.", "1-0:missing"),
+        ("해솔FC는 가람시티를 2대0으로 꺾었다.", "해솔FC 4-1 가람시티. 전반 2-1", "2대0:missing"),
+        ("해솔FC는 가람시티를 1대0으로 꺾었다.", "2026-11-28 19:00 준결승. 해솔FC 승리", "1대0:missing"),
+        ("가온은 누리를 세트스코어 2-1로 물리쳤다.", "가온 21-13 18-21 21-10 누리", "2-1:missing"),
         ("배구 대표팀은 세트 점수 3-1로 이겼다.", volleyball, ""),
         ("배구 대표팀은 세트 점수 3-2로 이겼다.", volleyball, "3-2:missing"),
         ("해솔고는 가람고에 88-82로 졌다.", "해솔고 | 22 | 20 | 82\n가람고 | 25 | 21 | 88", ""),

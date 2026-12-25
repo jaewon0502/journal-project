@@ -132,6 +132,9 @@ test('비운 미리 보기는 고친 글이 아니라서 붙여 넣은 기사가
   p.w.confirm = question => { asked.push(question); return true; };
   for (const blank of ['', ' \n']) {
     correct(p, blank);
+    joinButton(p).click();
+    assert.equal(p.el('article').value, wrapped);
+    assert.match(p.text('article-status'), /본문을 그대로/);
     p.el('article-form').requestSubmit();
     assert.deepEqual([asked, p.el('article').value], [[], wrapped]);
     assert.equal(p.listed().length, engine.prepare(wrapped).rows.length);

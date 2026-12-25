@@ -162,8 +162,8 @@ fn fields_without_access(fields: &str) -> Option<String> {
         if is_signed && (grants_access(&key) || belongs_to_a_signature(&key)) {
             continue;
         }
-        // The address of a viewer can hold the signed address of a file.
-        match Some(&value).filter(|value| value.contains("://")).and_then(|value| without_access(value)) {
+        // The address of a viewer can hold the signed address of a file, whole or from its own site.
+        match without_access(&value) {
             Some(file) => {
                 changed = true;
                 kept.push(query_text(&[(key, file)]));
@@ -412,6 +412,11 @@ mod tests {
                 "https://v.example/view?file=https%3A%2F%2Fa.example%2Ff.pdf%3Ftoken%3Dabc&z=1",
                 "https://v.example/view?file=https%3A%2F%2Fa.example%2Ff.pdf&z=1",
             ),
+            (
+                "https://v.example/view?file=%2Fdown%2Ff.pdf%3Fid%3D3%26token%3Dabc&z=1",
+                "https://v.example/view?file=%2Fdown%2Ff.pdf%3Fid%3D3&z=1",
+            ),
+            ("https://v.example/app#/view?pdf=f.pdf%3Ftoken%3Dabc", "https://v.example/app#/view?pdf=f.pdf"),
         ] {
             assert_eq!(without_access(signed).as_deref(), Some(open), "{signed}");
             assert_eq!(address(signed), address(open));
@@ -428,6 +433,8 @@ mod tests {
             "https://a.example/tokens/signature?tokenId=3&q=token",
             "https://a.example/a?&b=%zz&&c",
             "https://a.example/a#token",
+            "https://a.example/find?q=token%3Dabc&next=%2Flist%3Fid%3D3",
+            "https://a.example/find?q=%EB%88%84%EA%B5%AC%3F%20token%20%3D%20abc",
             "",
         ] {
             assert_eq!(without_access(url), None, "{url}");

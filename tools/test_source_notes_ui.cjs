@@ -174,6 +174,85 @@ test('기록이 거절되면 단추 위에 까닭을 적고 해당 칸으로 옮
   assert.deepEqual([status.hidden, p.text('decision-status'), p.text('review-status'), p.doc.querySelectorAll('[aria-invalid]').length], [true, '', '', 0]);
 });
 
+test('판단이나 이유, 확인 표시를 빠뜨려도 화면이 까닭을 적고 그 칸을 표시한다', async t => {
+  const p = open(t), told = '시의회 관계자는 “사업비가 32억원”이라고 설명했다.';
+  await load(p, work('예산은 3억 원이다.\n' + told, [source('a', '결산표', '예산 3억 원.'), source('b', '계약서', '사업비 32억원')]));
+  const refused = (reason, id) => {
+    p.el('decision-form').requestSubmit(p.el('record'));
+    const control = p.doc.querySelector('[aria-invalid]');
+    assert.match(p.text('decision-status'), reason);
+    assert.deepEqual([p.el('decision-status').hidden, control.id || control.value, p.doc.activeElement === control], [false, id, true]);
+  };
+  // One field at a time, in the order of the form. The tick that confirms the rest is the last one.
+  refused(/^문장 판단을 고르세요\.$/, 'verdict');
+  p.set('verdict', 'fact');
+  refused(/판단 이유/, 'reason');
+  p.set('reason', '결산표와 대조했다.');
+  const found = () => [p.el('source-search').value, ...p.boxes('row-sources').filter(box => !box.closest('.source').hidden).map(box => box.value)];
+  // The search stays, and the focus goes to a source that it shows.
+  p.set('source-search', '계약서');
+  refused(/원자료를 하나 이상/, 'b');
+  assert.deepEqual(found(), ['계약서', 'b']);
+  // A search that hides every source would hide the boxes to tick.
+  p.set('source-search', '없는 낱말');
+  assert.deepEqual(found(), ['없는 낱말']);
+  refused(/원자료를 하나 이상/, 'a');
+  assert.deepEqual(found(), ['', 'a', 'b']);
+  p.tick('row-sources', 'a');
+  refused(/표시가 필요합니다/, 'acknowledged');
+  assert.equal((await p.work()).receipts.length, 0);
+  p.click('acknowledged');
+  p.el('decision-form').requestSubmit(p.el('record'));
+  assert.equal((await p.work()).receipts.length, 1);
+  // What somebody told needs a tick of its own.
+  p.set('verdict', 'fact'); p.set('reason', '계약서와 대조했다.'); p.tick('row-sources', 'a'); p.tick('content-sources', 'b'); p.click('acknowledged');
+  refused(/^말한 내용을 별도 자료로 확인했으면 ‘말한 내용이 맞는지 …’ 확인란에 표시하세요\.$/, 'reported-checked');
+  // With the speech itself as the only source, a tick is not what is missing.
+  p.tick('content-sources', 'b'); p.tick('content-sources', 'a'); p.click('acknowledged');
+  refused(/^원발언이 아닌 별도 자료로 내용을 확인하세요\.$/, 'reported-checked');
+  assert.equal((await p.work()).receipts.length, 1);
+  // A fit source that needs a tick of its own: both ticks are missing, and the source is right.
+  await load(p, work(told, [source('a', '회의록', '사업비가 32억원입니다.'), source('b', '계약 대장', '사업비 32억원 (담당 과장 확인)')]));
+  p.set('verdict', 'fact'); p.set('reason', '대장과 대조했다.'); p.tick('row-sources', 'a'); p.tick('content-sources', 'b');
+  refused(/^말한 내용을 별도 자료로 확인했으면/, 'reported-checked');
+  p.click('reported-checked');
+  refused(/그렇게 확인했다고 표시하세요/, 'record-checked');
+});
+
+test('자료 찾기에서 Enter를 눌러도 기록하지 않고 찾은 목록을 그대로 둔다', async t => {
+  const p = open(t);
+  await load(p, work(two, [source('a', '결산표', '예산 3억 원.'), source('b', '계약서', '공사 5월 시작')]));
+  // Whether the page stops the key, so that the browser does not submit the form.
+  const stops = more => {
+    const event = new p.w.KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true, ...more});
+    p.el('source-search').dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  p.set('verdict', 'fact'); p.set('reason', '대조했다.'); p.set('source-search', '계약서');
+  p.el('source-search').focus();
+  assert.deepEqual([stops(), stops({shiftKey:true}), stops({isComposing:true}), stops({keyCode:229}), stops({key:'a'})], [true, true, false, false, false]);
+  assert.deepEqual([p.el('source-search').value, p.boxes('row-sources').filter(box => !box.closest('.source').hidden).map(box => box.value), p.doc.activeElement === p.el('source-search'), p.el('decision-status').hidden],
+    ['계약서', ['b'], true, true]);
+  // With Ctrl it records, as everywhere in the form.
+  stops({ctrlKey:true});
+  assert.match(p.text('decision-status'), /원자료를 하나 이상/);
+  const measured = study(t, two, [source('a', '결산표', '예산 3억 원.')]), event = new measured.w.KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true});
+  measured.el('source-search').dispatchEvent(event);
+  assert.equal(event.defaultPrevented, false);
+});
+
+test('자료 찾기는 자료의 글만 찾고 옆에 붙은 안내의 낱말은 찾지 않는다', async t => {
+  const p = open(t);
+  await load(p, work('흡연율은 31.2%였다.', [old, later]));
+  p.set('article-date', '2026-05-20');
+  assert.deepEqual([beside(p, 'old'), beside(p, 'later')], [[other], [newer('2026-09-15')]]);
+  const found = query => {
+    p.set('source-search', query);
+    return [...p.el('row-sources').children].filter(part => !part.hidden).map(part => part.querySelector('input').value);
+  };
+  assert.deepEqual([found('확정치'), found('기사'), found('흡연율').length], [['later'], [], 2]);
+});
+
 test('문장을 옮기면 앞 문장에 대한 안내는 지우고 기사 전체에 대한 안내는 남긴다', async t => {
   const p = open(t);
   p.start(two);
@@ -227,6 +306,13 @@ test('토큰이나 서명이 든 주소는 등록할 때와 내보내기 전에 
   }
   p.click('address-clean');
   assert.ok((await p.file('export-share-report')).includes('\n' + signed + '\n'));
+  // The address of a viewer with the address of a file on the same site.
+  const viewer = open(t);
+  await load(viewer, work('참가자는 50명이다.', [source('a', '명단', '참가자 50명', {url:'https://a.example/viewer.html?file=%2Fdown%2Fa.pdf%3Ftoken%3Dabc123'})]));
+  viewer.judge({status:'fact', sources:['a']});
+  assert.match(viewer.text('address-caution-text'), /‘명단’/);
+  const printed = await viewer.file('export-share-report');
+  assert.ok(printed.includes('\nhttps://a.example/viewer.html?file=%2Fdown%2Fa.pdf (접속용 토큰이나 서명을 뺀 주소)\n') && !printed.includes('abc123'));
   // The next work file starts with the tick again.
   const other = open(t);
   await load(other, work('참가자는 50명이다.', [source('a', '명단', '참가자 50명', {url:signed})]));
@@ -268,6 +354,8 @@ test('측정하는 화면에는 새 안내와 단축키가 없다', async t => {
   p.el('decision-form').requestSubmit();
   assert.match(p.text('review-status'), /확인한 사실 구절/);
   assert.deepEqual([p.el('decision-status').hidden, p.doc.querySelectorAll('[aria-invalid]').length], [true, 0]);
+  // The browser itself asks for an empty field there.
+  assert.equal(p.el('decision-form').noValidate, false);
   p.set('fact-span', '흡연율은');
   assert.ok(p.el('ack-note').hidden);
   p.show('all'); p.list()[1].click();
