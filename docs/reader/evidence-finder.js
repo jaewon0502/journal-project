@@ -24,6 +24,8 @@
 
   const api = {
     find,
+    joinedColumns: documentText => call('joinedColumns', documentText),
+    qualifyingLines: (documentText, query, offered) => call('qualifyingLines', documentText, query, offered),
     tableAmbiguities: (documentText, query) => call('tableAmbiguities', documentText, query),
     passageQuery: query => call('passageQuery', query),
     sourceRows,

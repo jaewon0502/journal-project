@@ -326,6 +326,22 @@ test('확인 쪽 적용 뒤 주소나 발췌를 변경하면 예전 파일 지�
   assert.equal((await savedWork(p)).sourceDraft.pdfSha256,undefined);
 });
 
+test('이어진 세 행을 고르면 차례대로 옮기고 그 행이 실린 PDF 쪽을 제안한다', async t => {
+  const p = editor(t);
+  await p.upload('document-file','검색.json',searchFile,/PDF 4쪽/);
+  await p.upload('document-pdf','공표.pdf',pdfBytes,/연결 완료/);
+  const details = [...p.find().querySelectorAll('details')].find(d => d.firstElementChild.textContent === '주변 원문 확인');
+  details.open = true;
+  details.dispatchEvent(new p.w.Event('toggle'));
+  details.querySelector('input[value="3"]').click();
+  details.querySelector('select').value = '5';
+  details.querySelector('select').dispatchEvent(new p.w.Event('change'));
+  details.querySelector('button').click();
+  assert.equal(p.el('source-excerpt').value,pages[3]);
+  assert.match(p.el('source-status').textContent,/3~5번째 문단/);
+  assert.match(p.el('source-pdf-proposal-text').textContent,/공표\.pdf · PDF 4쪽\./);
+});
+
 const commonFields = ['title', 'url', 'version', 'originUrl'];
 
 function pdfEdition(key, lines) {

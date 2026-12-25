@@ -9,7 +9,12 @@ pub fn call(name: &str, args: &[Value]) -> Option<Value> {
     Some(match name {
         "find" => find(text(0)?, text(1)?, args.get(2).unwrap_or(&Value::Null))?,
         "tableAmbiguities" => json!(finder::table_ambiguities(text(0)?, text(1)?)),
+        "joinedColumns" => json!(finder::joined_columns(text(0)?)),
         "passageQuery" => json!(finder::passage_query(text(0)?)),
+        "qualifyingLines" => {
+            let offered = Vec::deserialize(args.get(2)?).ok()?;
+            json!(finder::qualifying_lines(text(0)?, text(1)?, &offered))
+        }
         "sourceRows" => json!(finder::source_rows(text(0)?)),
         "withSourcePhrase" => {
             let answer = search::Answer::deserialize(args.get(3)?).ok()?;
