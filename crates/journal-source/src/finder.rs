@@ -14,9 +14,11 @@ use std::collections::{HashMap, HashSet};
 
 mod amounts;
 mod captions;
+mod joined;
 mod merged;
 mod opening;
 mod publisher;
+mod qualifiers;
 mod question;
 mod table;
 mod target;
@@ -24,9 +26,11 @@ mod units;
 mod words;
 
 pub use captions::{HeadingKind, TableAmbiguity, TableHeading, table_ambiguities};
+pub use joined::joined_columns;
 pub use merged::{MergedLabel, MergedLabels, TableRows};
 pub use publisher::passage_query;
 pub(crate) use publisher::phrase_without_publisher_tag;
+pub use qualifiers::{Qualifier, Qualifiers, qualifying_lines};
 pub use table::{SourceRow, source_rows};
 pub(crate) use words::terms;
 

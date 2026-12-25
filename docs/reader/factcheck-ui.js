@@ -2406,7 +2406,8 @@
     }
     return rows;
   }
-  function addNearbyRows(details, list, passage, rows, tableLocation, excerpt) {
+  const JOINED = '두 단이 한 줄로 이어졌을 수 있습니다. 원본에서 왼쪽 단과 오른쪽 단을 따로 읽으세요.';
+  function addNearbyRows(details, list, passage, rows, tableLocation, excerpt, joinedRows) {
     const center = rows[passage.paragraph - 1];
     if (!center || center.text !== passage.text) return;
     const nearby = rows.slice(Math.max(0, passage.paragraph - 13), passage.paragraph + 12)
@@ -2415,6 +2416,27 @@
     list.replaceChildren();
     list.className = 'finder-lines';
     let selected = center;
+    // The study frame and the field study keep the choice of one line.
+    const last = measured ? null : document.createElement('select'), chosen = node('p', '', 'hint');
+    chosen.setAttribute('role', 'status');
+    // With the candidate of a transcript goes the label of its speaker.
+    const span = () => rows.slice((selected === center && passage.speaker ? passage.speaker.paragraph : selected.paragraph) - 1, +last.value);
+    function showSpan() {
+      const isRange = +last.value > selected.paragraph;
+      for (const item of list.children) item.classList.toggle('chosen', isRange && item.value >= selected.paragraph && item.value <= +last.value);
+      chosen.textContent = isRange ? span()[0].paragraph + '~' + last.value + '문단을 순서대로 옮깁니다.' : '';
+    }
+    function offerLast() {
+      // One line stays one line. Only an end that the editor chose is kept.
+      const before = last.selectedIndex > 0 && +last.value;
+      last.replaceChildren(new Option('이 행만', selected.paragraph));
+      for (let next = selected.paragraph + 1; included.has(next); next++) {
+        const text = rows[next - 1].text.trim();
+        last.append(new Option(next + '문단까지 · ' + (text.length > 40 ? text.slice(0, 40).trimEnd() + '…' : text), next));
+      }
+      if ([...last.options].some(option => +option.value === before)) last.value = before;
+      showSpan();
+    }
     for (const index of [...included].sort((a, b) => a - b)) {
       const entry = rows[index - 1];
       const item = node('li');
@@ -2424,18 +2446,62 @@
       radio.name = 'finder-line-' + passage.paragraph;
       radio.value = String(index);
       radio.checked = entry === center;
-      radio.addEventListener('change', () => { selected = entry; });
-      label.append(radio, node('span', (entry === center ? '검색 후보 · ' : '') + entry.text, 'verbatim'));
+      radio.addEventListener('change', () => {
+        selected = entry;
+        if (last) offerLast();
+      });
+      label.append(radio, node('span', (entry !== center ? '' : passage.word ? '찾은 문단 · ' : '검색 후보 · ') + entry.text, 'verbatim'));
       item.append(label);
       list.append(item);
     }
     details.insertBefore(node('p', passage.speaker
       ? '다른 화자의 질문과 대답도 함께 표시합니다. 검색 후보를 선택하면 발언자 표지부터 해당 문단까지 옮깁니다.'
-      : '후보 앞뒤 최대 12문단과 표 머리글입니다. 발췌할 행을 선택하세요.'), list);
+      : passage.word ? '이 문단의 앞뒤 최대 12문단입니다. 발췌할 행을 선택하세요.' : '후보 앞뒤 최대 12문단과 표 머리글입니다. 발췌할 행을 선택하세요.'), list);
+    const joinedHere = [...included].filter(index => joinedRows.has(index)).sort((a, b) => a - b);
+    if (joinedHere.length) details.append(node('p', joinedHere[0] + (joinedHere.length > 1 ? '~' + joinedHere.at(-1) : '') + '문단 사이의 줄은 ' + JOINED, 'callout'));
+    if (last) {
+      const label = node('label', '여러 행을 옮기려면 마지막 행도 고르세요');
+      label.append(last);
+      last.addEventListener('change', showSpan);
+      offerLast();
+      details.append(label, chosen);
+    }
     details.append(button('선택한 행을 발췌문으로 사용', () => {
-      if (selected === center) useExcerpt(excerpt, tableLocation);
+      if (last && +last.value > selected.paragraph) useExcerpt(citationRows(span()));
+      else if (selected === center) useExcerpt(excerpt, tableLocation);
       else useExcerpt(selected);
     }));
+  }
+  // Words that often limit a claim or take it back, near the candidates. This is a search for words, so
+  // it says nothing about the claim.
+  function addQualifiers(area, text, query, passages, sourceRows, joinedRows) {
+    const {lines, candidates, more} = window.JournalEvidenceFinder.qualifyingLines(text, query, passages.map(p => p.paragraph));
+    const box = node('section');
+    box.id = 'finder-qualifiers';
+    if (!lines.length && !candidates.length) {
+      box.append(node('p', '‘다만’, ‘잠정’처럼 조건이나 정정에 자주 쓰는 말로 찾은 문단은 없습니다. 다른 말로 적힌 조건은 찾지 못하니 앞뒤 글도 읽으세요.', 'hint'));
+      area.append(box);
+      return;
+    }
+    box.append(node('h3', '조건이나 반대 내용이 적힌 문단'),
+      node('p', '‘다만’, ‘잠정’처럼 조건이나 정정에 자주 쓰는 말로 찾았습니다. 뜻을 읽고 고른 것이 아니어서 관계없는 문단이 섞이거나 중요한 문단이 빠질 수 있습니다. 앞뒤 글도 읽으세요.', 'hint'));
+    if (candidates.length) box.append(node('p', '위 후보 중 이런 말이 있는 문단 · ' + candidates.map(line => line.paragraph + '문단 ‘' + line.word + '’').join(', ')));
+    for (const line of lines) {
+      const block = node('div', undefined, 'callout'), details = node('details'), list = node('ol');
+      block.append(node('strong', '붙여넣은 본문 ' + line.paragraph + '문단 · ‘' + line.word + '’'), node('blockquote', line.text));
+      if (joinedRows.has(line.paragraph)) block.append(node('p', JOINED));
+      window.JournalDocumentFile?.appendPageInfo(block, line.paragraph);
+      details.append(node('summary', '주변 원문 확인'), list);
+      details.addEventListener('toggle', function expand() {
+        if (!details.open) return;
+        details.removeEventListener('toggle', expand);
+        addNearbyRows(details, list, {...line, context:[]}, sourceRows(), '', line, joinedRows);
+      });
+      block.append(details, button('이 문단을 발췌문으로 사용', () => useExcerpt(line)));
+      box.append(block);
+    }
+    if (more) box.append(node('p', '이런 말이 적힌 문단이 ' + more + '개 더 있습니다. 원문에서 확인하세요.', 'hint'));
+    area.append(box);
   }
   function rememberSourcePhrase() {
     const row = currentRow();
@@ -2700,6 +2766,7 @@
     }
     let results = area;
     const sourceRows = () => rows ??= documentRows(text);
+    const joinedRows = new Set(measured || !passages.length ? [] : window.JournalEvidenceFinder.joinedColumns(text));
     const matrixTable = !lookup.fiscalTable && !lookup.labourScope && lookup.yearMatrix;
     const matrixHeader = matrixTable && sourceRows()[matrixTable.headerParagraph - 1];
     const browser = matrixTable && matrixBrowser(matrixTable, matrixHeader);
@@ -2731,6 +2798,7 @@
         block.append(node('strong', '붙여넣은 본문 ' + passage.paragraph + '문단'), node('blockquote', passage.text));
       }
       if (!lookup.fiscalTable && passage.fiscalStage) block.append(node('p', '찾은 예산 단계 · ' + window.JournalEvidenceFiscal.label(passage.fiscalStage)));
+      if (joinedRows.has(passage.paragraph)) block.append(node('p', JOINED, 'callout'));
       const speaker = passage.speaker;
       let excerpt = speaker ? {text:speaker.excerpt, paragraph:passage.paragraph, startParagraph:speaker.paragraph} : passage;
       const includeSpeaker = speaker && speaker.paragraph !== passage.paragraph;
@@ -2859,7 +2927,7 @@
         details.addEventListener('toggle', function expand() {
           if (!details.open) return;
           details.removeEventListener('toggle', expand);
-          addNearbyRows(details, list, passage, sourceRows(), tableLocation, excerpt);
+          addNearbyRows(details, list, passage, sourceRows(), tableLocation, excerpt, joinedRows);
         });
         block.append(details);
       }
@@ -2903,6 +2971,8 @@
     }
     if (results !== area) area.append(results);
     if (browser) area.append(browser.details);
+    // Candidates that only share some words are folded away, so words near them would mislead.
+    if (!measured && passages.length && results === area) addQualifiers(area, text, query, passages, sourceRows, joinedRows);
   }
   byId('find-passages').addEventListener('click', findPassages);
   byId('source-phrase').addEventListener('keydown', event => {
