@@ -10,22 +10,27 @@ use journal_source::js::Caps;
 use journal_source::re;
 
 /// Whether the text tells of a crime as done. The word before the verb must name a crime by itself, so
-/// 조작, 개입 or 위반 stay out. Those have harmless uses: 드론을 조작했다, 시장에 개입했다. What is stolen
-/// must be named, because tears, hearts and second bases are 훔쳤다, too. 위문금품 and 기부금품 are gifts.
+/// 조작, 개입, 위반 or 협박 stay out. Those have other uses: 드론을 조작했다, 시장에 개입했다, 관세를
+/// 물리겠다고 협박했다. What is stolen must be named, because tears, hearts and second bases are 훔쳤다,
+/// too, and so is a ball that a player 빼돌렸다. 위문금품 and 기부금품 are gifts.
 ///
 /// 아동을 학대한 부모 tells of a deed only in a sentence about the past. 학대한 부모를 처벌한다 is a rule.
 pub(super) fn tells_of_a_crime(text: &str) -> bool {
-    const CRIME: &str = r"(?:성?추행|성폭행|성희롱|폭행|협박|갈취|살해|학대|횡령|착복|탈세|날조|표절|도용|사칭|밀수|성매매|음주\s?운전|불법\s?촬영)(?:[을를]\s*)?";
+    const CRIME: &str = r"(?:성?추행|성폭행|성희롱|폭행|갈취|살해|학대|횡령|착복|탈세|날조|표절|도용|사칭|밀수|성매매|음주\s?운전|불법\s?촬영)(?:[을를]\s*)?";
     const LOOT: &str = r"(?:원|현금|금품|지갑|가방|차량|승용차|자전거|휴대전화|귀금속)[을를]\s+(?:\S+\s+)?";
     const MONEY: &str = r"(?:원|돈|금)[을를]\s+(?:\S+\s+)?";
     const BRIBE: &str = r"(?<![가-힣])(?<!(?:위문|구호|기부|후원|경조|의연)\s)(?:돈봉투|뒷돈|비자금|금품|향응)[을를]\s+(?:\S+\s+){0,2}?";
+    // Only the ball itself: 공을 뒤로 빼돌렸다, 빼돌린 공이. Not 공을 세운 임원이 회삿돈을 빼돌렸다 or 빼돌린 공금.
+    const HIDE: &str =
+        r"빼돌(?<!(?<![가-힣])[공볼](?:[을은도만]|까지)?\s+(?:(?!\S*(?:[을를][,，]?|[.!?])\s)\S+\s+)*빼돌)";
+    const BALL: &str = r"\s[공볼](?:[을이은의에도만과]|으?로|까지)?(?![가-힣])";
     const DRUG: &str = r"마약류?[을를]\s+(?:\S+\s+){0,2}?(?:투약|흡입|복용|밀수|유통|판매)";
     let done = re!(format!(
-        r"(?:{CRIME}(?:했|저질렀|일삼았)|빼돌렸|{LOOT}훔쳤|{MONEY}가로챘|{BRIBE}(?:받았|챙겼|건넸|조성했)|{DRUG}했)(?!다면|더라도|을)"
+        r"(?:{CRIME}(?:했|저질렀|일삼았)|{HIDE}렸|{LOOT}훔쳤|{MONEY}가로챘|{BRIBE}(?:받았|챙겼|건넸|조성했)|{DRUG}했)(?!다면|더라도|을)"
     ));
     // 학대를 한 번 이상 겪은 노인 counts, and 학대한 적이 없다 denies.
     let described = re!(format!(
-        r"(?:{CRIME}(?:한|하고|해|하며|저지른|일삼은)|빼돌(?:린|려)|{LOOT}훔(?:친|쳐)|{MONEY}가로(?:챈|채)|{BRIBE}(?:받(?:은|아|고)|챙(?:긴|겨)|건(?:넨|네고)|조성한)|{DRUG}(?:한|하고|해))(?![가-힣]|\s+(?:번|차례|건|명|적))"
+        r"(?:{CRIME}(?:한|하고|해|하며|저지른|일삼은)|{HIDE}(?:린(?!{BALL})|려)|{LOOT}훔(?:친|쳐)|{MONEY}가로(?:챈|채)|{BRIBE}(?:받(?:은|아|고)|챙(?:긴|겨)|건(?:넨|네고)|조성한)|{DRUG}(?:한|하고|해))(?![가-힣]|\s+(?:번|차례|건|명|적))"
     ));
     let past = re!(format!(r"[{}](?:다|습니다)[^가-힣]*$", *PAST));
     // 음주운전을 한 40명을 적발했다 counts what an office found.
@@ -108,10 +113,11 @@ fn superlative(text: &str) -> Option<String> {
 
 /// 지난해 사고는 한 건도 없었다, 신고는 한 건도 접수되지 않았다. Only 없다 and verbs for what happens
 /// count, because no list shows that somebody never raised his head or never gave up. Not 한 번도 본 적
-/// 없는 풍경 either, where the words only describe.
+/// 없는 풍경 either, where the words only describe, and not 하나도 없다: 버릴 게 하나도 없다, 재미가 하나도
+/// 없다.
 fn denies_every_case(text: &str) -> bool {
     re!(
-        r"(?<![가-힣])하나도\s+없(?:었)?(?:다|습니다|고|으며)(?![가-힣])|(?<![가-힣])(?:한\s*(?:건|명|곳|개|대|사람|가구|표)도\s+(?:\S+\s+){0,2}?|한\s*(?:번|차례)도\s+)(?:(?<!수\s)없(?:었)?(?:다|습니다|고|으며)|(?:\S*(?:발생하|되|다치)|나오|생기|일어나|숨지|오)지\s(?:않았|못했)(?:다|습니다|고|으며))(?![가-힣])"
+        r"(?<![가-힣])(?:한\s*(?:건|명|곳|개|대|사람|가구|표)도\s+(?:\S+\s+){0,2}?|한\s*(?:번|차례)도\s+)(?:(?<!수\s)없(?:었)?(?:다|습니다|고|으며)|(?:\S*(?:발생하|되|다치)|나오|생기|일어나|숨지|오)지\s(?:않았|못했)(?:다|습니다|고|으며))(?![가-힣])"
     )
     .test(text)
 }
@@ -127,6 +133,12 @@ mod tests {
             "아동을 학대한 부모가 붙잡혔다.",
             "그는 음주운전을 했다.",
             "이사장이 기금을 빼돌린 것으로 알려졌다.",
+            "직원은 고객 정보를 몰래 빼돌렸다.",
+            "그는 빼돌린 돈으로 집을 샀다.",
+            "직원은 빼돌린 공금으로 차를 샀다.",
+            "업체는 빼돌린 공사비로 별장을 지었다.",
+            "그는 빼돌린 공적자금 3억 원으로 땅을 샀다.",
+            "회사 성장에 공을 세운 임원이 회삿돈 5억 원을 빼돌렸다.",
             "일당은 노인에게서 3억 원을 가로챘다.",
             "군의원은 업자에게 돈봉투를 두 번 받았다.",
             "배우는 마약류를 상습 투약했다.",
@@ -157,6 +169,13 @@ mod tests {
             "음주운전을 한 번도 하지 않은 기사가 상을 받았다.",
             "그는 직원을 폭행한 적이 없다고 말했다.",
             "승객을 폭행했다면 처벌된다.",
+            "선수는 감각적인 터치로 공을 빼돌린 뒤 골을 넣었다.",
+            "선수는 볼을 가슴으로 받아 뒤로 살짝 빼돌렸다.",
+            "그가 빼돌린 공이 골문으로 들어갔다.",
+            "선수가 뒤로 빼돌린 볼을 동료가 찼다.",
+            "가드는 수비수 앞에서 공만 살짝 빼돌렸다.",
+            "대통령은 관세 25%를 물리겠다고 협박했다.",
+            "그 나라는 핵무기로 이웃 나라를 협박했다.",
         ] {
             assert!(!tells_of_a_crime(text), "{text}");
         }
@@ -254,7 +273,7 @@ mod tests {
         for text in [
             "사고는 한 건도 없었다.",
             "주민은 한 명도 다치지 않았다.",
-            "신고한 곳은 하나도 없다.",
+            "신고한 곳은 한 곳도 없다.",
             "사고는 한 건도 발생하지 않았다.",
             "신고는 한 건도 접수되지 않았다.",
             "회의는 한 번도 없었다.",
@@ -272,6 +291,9 @@ mod tests {
             "구급대는 신고를 한 건도 놓치지 않았다.",
             "선수는 한 번도 결석한 적이 없다.",
             "그 말은 하나도 틀린 데가 없다.",
+            "명태는 버릴 게 하나도 없다.",
+            "흠잡을 데가 하나도 없다.",
+            "그 영화는 재미가 하나도 없었다.",
             "설명이 하나도 이해되지 않았다.",
         ] {
             assert!(!denies_every_case(text), "{text}");

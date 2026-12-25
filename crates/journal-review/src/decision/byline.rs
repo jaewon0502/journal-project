@@ -39,19 +39,32 @@ pub(crate) fn is_byline_or_credit(text: &str) -> bool {
 
 /// Whether the whole line is one of the usual credits without a word such as 사진 or 제공: a news or
 /// photo agency, a designer, the offices after 자료, or a copyright line. The agencies are a closed
-/// list, because any other word alone (하늬구청, 정보통신) can be a heading.
+/// list, because any other word alone (하늬구청, 정보통신) can be a heading. After ⓒ any short name
+/// counts when the line also forbids copies. The article is cut after the full stop of ⓒ 하늬경제.
+/// 무단 전재 금지, and there the word 저작권자 shows what the first part is.
 fn is_credit_of_an_agency(line: &str) -> bool {
     const AGENCY: &str = r"(?:연합뉴스(?:TV)?|뉴시스|뉴스1|News1|뉴스핌|AP|AFP|UPI|EPA|로이터|신화(?:통신)?|(?:사진)?공동취재단|교도(?:통신)?|타스(?:통신)?|게티이미지(?:뱅크|코리아|스)?|셔터스톡)";
     const CREDIT: &str = "(?:사진|그래픽|영상|일러스트|삽화|자료|출처)";
-    const BAN: &str = r"무단\s*전재\s*(?:및|,|·|-)?\s*(?:복사\s*(?:및|,|·)?\s*)?재배포(?:,?\s*AI\s*학습\s*(?:및|·)?\s*(?:활용|이용))?\s*금지";
+    const BAN: &str = r"무단\s*전재(?:\s*(?:및|,|·|-|재?배포|복사|이용|활용|AI\s*학습))+\s*금지";
     let credit = re!({
         let agencies = format!(r"{AGENCY}(?:\s*[=·,/]?\s*{AGENCY}){{0,2}}");
         format!(
             r"^/?\s*(?:{CREDIT}\s*[=:]\s*)?(?:\d{{4}}\.\s?\d{{1,2}}\.\s?\d{{1,2}}\.?\s*/?\s*)?{agencies}(?:\s제공)?(?:\s*[ⓒ©]\s*{agencies})?(?:\s{NAME}\s?기자)?$|^[가-힣]{{2,5}}\s?=\s?{agencies}$|^{CREDIT}\s*[=:]\s*(?:{NAME}|[가-힣]모)\s디자이너$|^(?:저작권자\s*)?(?:Copyright\s*)?(?:ⓒ|©|\([cC]\))\s*(?:{agencies}|[가-힣A-Za-z]+(?:뉴스|통신|일보|신문|방송))[.,]?(?:\s*{BAN})?(?:\s*All rights reserved)?\.?$|^All rights reserved\.?$|^{BAN}\.?$"
         )
     });
+    let owned = re!({
+        const MARK: &str = r"(?:ⓒ|©|\([cC]\))\s*";
+        const NAME: &str = "[가-힣A-Za-z0-9&·]+";
+        const RESERVED: &str = r"All\s+[Rr]ights\s+[Rr]eserved[.,]?";
+        const COPIES: &str = r"무단\s*전재[^.]{0,40}금지";
+        format!(
+            r"^(?:저작권자\s*)?(?:Copyright\s*)?{MARK}[가-힣A-Za-z0-9.,&·()\s]{{2,45}}?(?:{RESERVED}|\s*(?:{RESERVED}\s*)?{COPIES}\.?)$|^(?:저작권자|Copyright)\s*{MARK}{NAME}(?:\s{NAME})?\.$"
+        )
+    });
     let offices = re!(r"^(?:자료|출처)(?:\s*제공)?\s*[=:]\s*([가-힣]+(?:\s*[,·]\s*[가-힣]+)*)$").exec(line);
-    credit.test(line.trim_start_matches(['<', '[', '(']).trim_end_matches(['>', ']', ')']))
+    let bare = line.trim_start_matches(['<', '[', '(']).trim_end_matches(['>', ']', ')']);
+    credit.test(bare)
+        || owned.test(bare)
         || offices
             .and_then(|found| found.get(1))
             .is_some_and(|names| names.split([',', '·']).map(trim).all(keeps_records))
@@ -101,8 +114,16 @@ mod tests {
             "2023.12.4/뉴스1 ⓒ News1 김하나 기자",
             "ⓒ 하늬신문, 무단전재 및 재배포 금지",
             "<저작권자(c) 연합뉴스, 무단 전재-재배포, AI 학습 및 활용 금지>",
+            "<저작권자 ⓒ 하늬1코리아, 무단전재 및 재배포 금지>",
+            "저작권자 © 하늬신문사, 무단 전재 및 재배포 금지",
+            "[ⓒ 하늬경제 & hanui.example, 무단 전재, 재배포 및 AI학습 이용 금지]",
+            "<ⓒ세상을 보는 눈, 하늬경제(www.hanui.example) 무단전재 배포금지>",
+            "ⓒ 하늬경제, All Rights Reserved. 무단 전재, 재배포 금지",
+            "<저작권자ⓒ 믿음직한 하늬통신사.",
+            "Copyright ⓒ 하늬데일리.",
             "All rights reserved.",
             "무단 전재 및 재배포 금지.",
+            "무단 전재, 재배포 및 AI학습 이용 금지",
             "하늬=뉴스1",
             "워싱턴=AP/뉴시스",
             "사진공동취재단",
@@ -151,6 +172,13 @@ mod tests {
             "자료: 도로 침수",
             "2023.12.4",
             "ⓒ 하늬신문 폐간",
+            "ⓒ 파산한 하늬일보",
+            "ⓒ 하늬경제",
+            "무단 전재 금지 소송",
+            "무단 전재 업체에 배포 금지",
+            "하늬경제, 무단 전재 및 재배포 금지",
+            "ⓒ 하늬경제, 무단 전재 및 재배포 금지 어긴 업체 고발",
+            "저작권자 ⓒ 하늬경제 사장 구속",
             "시장 사퇴=뉴스1",
             "사진공동취재단 철수",
             "무단 전재 및 재배포 금지 위반.",

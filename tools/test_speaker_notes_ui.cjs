@@ -56,6 +56,28 @@ test('검토 결과와 TXT에도 적되 판단은 바꾸지 않고, 공유본에
   assert.ok(share.every(text => !text.includes('줄이지 않겠다')));
 });
 
+test('묻거나 들은 말로 옮긴 인용에는 화자 안내를 붙이지 않는다', async t => {
+  const council = source('council', '○박서준 의원  버스 요금이 두 해 만에 다시 올랐습니다. 까닭이 무엇입니까?\n○교통과장 최유진  적자 노선을 줄여도 모자랍니다.');
+  const asked = '“버스 요금이 두 해 만에 다시 올랐다”', answered = '“적자 노선을 줄여도 모자란다”';
+  for (const right of [`최유진 교통과장은 ${asked}는 지적에 ${answered}고 답했다.`, `최유진 과장은 ${asked}고 따지자 ${answered}고 했다.`, `최유진 과장은 ${asked}며 항의한 주민들에게 ${answered}고 말했다.`,
+    `최유진 과장은 ${asked}고 비판받았다.`, `박서준 의원은 ${answered}는 답변을 듣고 자료를 요구했다.`, `박서준 의원이 까닭을 묻자 ${answered}고 답했다.`, `박서준 의원은 과장의 말을 빌려 ${answered}고 전했다.`,
+    ...['집행부는', '시 측은', '담당 부서는'].map(who => `박서준 의원은 ${asked}고 지적했고, ${who} ${answered}고 답했다.`), `한서진 군수는 ${asked}는 박 의원의 질타에 “검토하겠다”고 답했다.`])
+    assert.deepEqual(others(right, council.excerpt), [], right);
+  // The words that the article gives to him are still compared.
+  for (const [mistaken, label] of [[`박서준 의원은 ${answered}고 강하게 말했다.`, '교통과장 최유진'], [`한서진 군수는 ${asked}는 지적에 ${answered}고 답했다.`, '교통과장 최유진'], [`${asked}고 한서진 군수는 밝혔다.`, '박서준 의원'],
+    [`한서진 군수가 5일 본회의에서 ${asked}고 말했다.`, '박서준 의원']])
+    assert.deepEqual(others(mistaken, council.excerpt), [label], mistaken);
+  // Without a plain verb of saying at once after the quotation the page stays silent, right or wrong.
+  for (const unread of [...['고 답변한다고 전했다', '며 책임을 떠넘긴다고 비판했다', '고 변명한다고 꼬집었다', '고 하며 책임을 피한다고 지적했다', '고 다짐을 받아냈다', '고 약속을 끌어냈다', '라고 확답을 얻어냈다', '는 입장을 밝혔다'].map(end => `박서준 의원은 ${answered}${end}.`),
+    `박서준 의원은 집행부에서 ${answered}고 답했다.`, `박서준 의원은 관계자의 말을 빌려 ${answered}고 전했다.`, `한서진 군수가 5일 군의회에서 ${asked}며 고개를 숙였다.`, `${asked.replace('”', '.”')} 한서진 군수는 이렇게 말했다.`])
+    assert.deepEqual(others(unread, council.excerpt), [], unread);
+  const p = await page(t, `최유진 교통과장은 ${asked}는 지적에 ${answered}고 답했다.`, [council]);
+  p.tick('row-sources', 'council');
+  assert.deepEqual(lines(p), []);
+  p.judge({status:'attribution', sources:['council'], reason:'회의록과 대조했다.'});
+  assert.doesNotMatch(await p.file('export-report'), /다른 사람의 말로 적힌/);
+});
+
 const others = (sentence, ...excerpts) => engine.otherSpeakers(sentence, excerpts).map(({label}) => label);
 test('직함 앞에 이름이 아닌 말이 있으면 화자를 가리지 않는다', () => {
   const chair = '○의장 정하윤 개의하겠습니다.\n○군수 한서진 버스 요금은 올해 올리지 않겠습니다.\n○박서준 의원 알겠습니다.';
@@ -66,7 +88,7 @@ test('직함 앞에 이름이 아닌 말이 있으면 화자를 가리지 않는
   for (const who of ['서울 시장은', '성남 시장은', '의정부 시장은', '남양주 시장은', '한편 시장은']) assert.deepEqual(others(said(who), mayor), [], who);
   for (const who of ['주무 과장은', '최모 과장은', '담당 과장은', '문화 과장은']) assert.deepEqual(others(said(who), section), [], who);
   const member = '○박서준 의원 버스 요금은 올해 올리지 않겠습니다.\n○김가은 의원 버스가 부족합니다.';
-  for (const who of ['초선 의원은', '무소속 의원은', '민주당 의원은', '이를 지적한 의원은', '이날 위원은', '하지만 위원은', '이어서 위원장은', '박 위원장은']) assert.deepEqual(others(said(who), member), [], who);
+  for (const who of ['초선 의원은', '무소속 의원은', '민주당 의원은', '이를 지적한 의원은', '이날 위원은', '하지만 위원은', '이어서 위원장은', '박 위원장은', '전문가 위원은']) assert.deepEqual(others(said(who), member), [], who);
   // A name that has another turn, a full name of a member, and another title are clear.
   for (const who of ['김가은 의원은', '최가람 의원은', '이하나 위원은', '한서진 군수는', '정 군수는']) assert.deepEqual(others(said(who), member), ['박서준 의원'], who);
 });

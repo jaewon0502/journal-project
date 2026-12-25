@@ -502,6 +502,8 @@ pub struct NamedSpeaker<'q> {
     /// The full name, or only the family name: 한서진 군수, 한 군수.
     name: &'q str,
     role: &'q str,
+    /// The words as they stand, with the particle: 한서진 군수는.
+    pub phrase: &'q str,
 }
 
 impl<'q> NamedSpeaker<'q> {
@@ -514,7 +516,22 @@ impl<'q> NamedSpeaker<'q> {
             r"(?<![가-힣])(?:({NAME}|{FAMILY})\s+({ROLE})|({ROLE})\s+({NAME}))(?:께서는|께서|은|는|이|가)(?=[\s,，]|$)"
         ));
         let [only] = &named.match_all(words)[..] else { return None };
-        person(only).map(|Person { name, role }| Self { name, role })
+        person(only).map(|Person { name, role }| Self { name, role, phrase: only.all() })
+    }
+
+    /// Whether the words beside the speaker can mean the person of the turn, by the name, the office
+    /// or only the title: 문화체육국의 보고대로, 과장의 말을 빌려. Not 위원회에서.
+    fn names_beside(&self, turn: &Person, words: &str) -> bool {
+        let others = words.replacen(self.phrase, "", 1);
+        let title = turn.role.char_indices().nth_back(1).map_or(turn.role, |(at, _)| &turn.role[at..]);
+        let office = turn.role.strip_suffix('장').filter(|office| js::length(office) > 2);
+        words.contains(turn.name)
+            || office.is_some_and(|office| others.contains(office))
+            || if ["위원", "의원"].contains(&title) {
+                re!("[위의]원(?!회)").test(&others)
+            } else {
+                others.contains(title)
+            }
     }
 
     /// Whether the turn is certainly that of somebody else. Around the quotation the article may
@@ -525,12 +542,12 @@ impl<'q> NamedSpeaker<'q> {
     /// of the turn it is therefore one only when it is known, or when it looks like a full name and
     /// many people hold the title.
     fn differs(&self, turn: &Person, words: &str, known: bool) -> bool {
-        if words.contains(turn.name) || turn.name.starts_with(self.name) {
+        if self.names_beside(turn, words) || turn.name.starts_with(self.name) {
             return false;
         }
-        // 하지만, 민주당, 지역구 and 소장파 look like full names.
+        // 하지만, 민주당, 지역구, 소장파 and 전문가 look like full names.
         let full_name = re!(format!("^{FULL_NAME}$")).test(self.name)
-            && !re!("[만시군구도읍면동리청부과국실원회당측계파]$").test(self.name);
+            && !re!("[만시군구도읍면동리청부과국실원회당측계파가]$").test(self.name);
         let family_name = js::length(self.name) == 1;
         let same_title = self.role.ends_with(turn.role) || turn.role.ends_with(self.role);
         // One person is 의원, 위원 and 위원장.
@@ -981,8 +998,14 @@ mod tests {
             assert_eq!(ask(source, sentence, phrase), Some(Voice::Other("기획실장 오민재")), "{sentence}");
         }
         // The same person in another form, or a word that may be no family name.
-        for sentence in ["오민재 기획실장은", "오민재 하늬군 기획실장은", "하늬군 기획실장은", "오 실장은"]
-        {
+        for sentence in [
+            "오민재 기획실장은",
+            "오민재 하늬군 기획실장은",
+            "하늬군 기획실장은",
+            "오 실장은",
+            "한서진 군수는 실장의 말을 빌려",
+            "한서진 군수는 기획실 보고를 토대로",
+        ] {
             assert!(!matches!(ask(source, sentence, phrase), Some(Voice::Other(_))), "{sentence}");
         }
         for sentence in ["전 군수는", "이 의원은", "군수는", "한서진 군수는 오민재 실장이"]
@@ -1000,6 +1023,7 @@ mod tests {
             (member, "초선 의원은"),
             (member, "민주당 의원은"),
             (member, "소장파 의원은"),
+            (member, "전문가 위원은"),
             (member, "이를 지적한 의원은"),
             (member, "이어서 위원장은"),
         ] {
