@@ -86,7 +86,14 @@ test('UTF-8 TXT에서 문단을 찾되 일반 텍스트의 쪽 표지를 PDF 연
   assert.match(area.textContent, /92명/);
   assert.equal(area.querySelector('[data-source-physical-page]'), null);
   for (const [name, contents, pattern] of [['빈.txt', ' \n\t', /본문이 있는 UTF-8/], ['다른.json', '{"format":"other"}', /PDF·한글 문서·법령에서 만든 검색 파일인지/],
-    ['원본.pdf', pdfBytes, /PDF·한글 문서·법령에서 만든 검색 파일\(\.json\)/]]) {
+    ['사진.png', pdfBytes, /PDF·한글 문서·법령에서 만든 검색 파일\(\.json\)/],
+    // A file of another kind says what it is and which way works.
+    ['원본.pdf', pdfBytes, /^PDF 파일은 .*python3 tools\/prepare_pdf_source\.py "원본\.pdf".*Poppler가 없으면 cargo run --release -p journal-pdf -- "원본\.pdf" --builtin/],
+    ['보도자료.hwp', Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0]), /^한글 문서는 .*cargo run --release -p journal-hwp -- "원본\.hwp"/],
+    ['회의록.HWPX', 'PK', /^한글 문서는 .*journal-hwp/], ['통계.xlsx', 'PK', /^엑셀·CSV 파일은 .*머리글과 단위/],
+    ['통계.csv', '구분,2024년\n인구,120', /^엑셀·CSV 파일은 /], ['자료.docx', 'PK', /^워드 문서는 /],
+    // The name of a file never gets into a command.
+    ['a$(rm -rf x).pdf', pdfBytes, /^(?!.*rm -rf)PDF 파일은 /]]) {
     await p.upload('document-file', name, contents, pattern);
     assert.equal(p.el('document-text').value, text);
     assert.match(area.textContent, /92명/);

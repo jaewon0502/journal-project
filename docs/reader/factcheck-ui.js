@@ -112,8 +112,10 @@
     target.classList.toggle('error', error);
   }
   function setArticleDraft(text) {
+    const box = byId('article'), shown = box.value;
     loadedArticleDraft = text;
-    byId('article').value = text;
+    box.value = text;
+    if (box.value !== shown || blindReview) offerJoin();
   }
   function currentArticleDraft() {
     const value = byId('article').value;
@@ -1661,11 +1663,110 @@
   }
   const askToJoin = () => !blindReview && !!looseParts() &&
     confirm('이 작업의 ' + looseParts() + '가 풀어진 한글 자모로 저장돼 있어 확인할 점이 제대로 안내되지 않습니다. 자모를 합칠까요? 기록한 판단은 다시 확인할 초안이 됩니다. 다른 편집자와 같은 기사를 나눠 평가하는 중이면 취소하세요. 취소하면 지금 글자와 판단을 그대로 둡니다.');
+  // Text from a PDF or a mail can break every line at the edge of its page, and a line break ends a
+  // unit. {count, left, text}: how many lines that stop inside a sentence are joined, how many are not,
+  // and the text. Null if the lines are paragraphs, headlines or the rows of a table.
+  function brokenLines(text) {
+    const lines = text.split(/\r\n|[\n\r\u2028\u2029]/u);
+    // The width of a Hangul syllable is 2. The other letters are 1 in a mail, and in print each has its own.
+    const inMail = letter => letter > '\u1100' ? 2 : 1;
+    const inPrint = letter => letter > '\u1100' ? 2 : /\s/u.test(letter) ? 0.6 : /[\p{L}\p{N}]/u.test(letter) ? 1.1 : 0.8;
+    const found = [inMail, inPrint].map(width => brokenAt(lines, width)).filter(Boolean);
+    return found.sort((a, b) => a.left - b.left)[0] ?? null;
+  }
+  function brokenAt(lines, letterWidth) {
+    const width = line => [...line.trim()].reduce((sum, letter) => sum + letterWidth(letter), 0);
+    const widths = lines.map(width), edge = widths.reduce((most, own) => Math.max(most, own), 0);
+    if (edge < 30 || edge > 240) return null;
+    const goesOn = i => widths[i] > 0 && widths[i + 1] > 0;
+    const stops = i => goesOn(i) && !/[.!?。…][”’"')\]]*\s*$/u.test(lines[i]) && !/[\t|]|\S {2,}\S/u.test(lines[i].trim() + lines[i + 1].trim());
+    // The first word of the next line had no room.
+    const isFull = (i, share, least) => widths[i] + 1 + width(lines[i + 1].trim().split(/\s/u)[0]) > edge * share && widths[i] >= edge * least;
+    const places = lines.map((_, i) => i), stopping = places.filter(stops), broken = stopping.filter(i => isFull(i, 1, 0.75));
+    // Headlines hold no end of a sentence. Here one ends inside a line and the next one goes on below.
+    const inside = broken.some(i => /[다요까죠][.!?][”’"')\]]*\s+\S/u.test(lines[i]));
+    if (broken.length < 2 || !inside || broken.length < stopping.length * 0.7 ||
+      stopping.length * 2 < places.filter(goesOn).length) return null;
+    // A full line can count a little less than the widest one. A headline is shorter still.
+    const joins = new Set(stopping.filter(i => isFull(i, 0.85, 0.5)));
+    // A copy that keeps the space at the end of some lines has cut the other lines inside a word.
+    const keepsSpaces = broken.some(i => /\s$/u.test(lines[i]));
+    const isCut = i => {
+      const next = lines[i + 1];
+      // 1,0 and 02명 are 1,002명.
+      const group = lines[i].match(/\d,(\d{0,2})$/u), rest = next.match(/^\d+/u)?.[0].length;
+      return group && group[1].length + rest === 3 || /\d\.$/u.test(lines[i]) && rest || keepsSpaces && !/\s$/u.test(lines[i]) && !/^\s/u.test(next);
+    };
+    const joined = lines.map((line, i) => (joins.has(i - 1) ? line.trimStart() : line).replace(joins.has(i) ? /\s+$/u : /$^/u, '') +
+      (joins.has(i) ? isCut(i) ? '' : ' ' : '\n')).join('').slice(0, -1);
+    return {count:joins.size, left:stopping.length - joins.size, text:joined};
+  }
+  // {box, preview, article, found, stale}: the offer below the article, the text that it was made from, and
+  // the warning that this text is another one now.
+  let joinOffer = null;
+  const isEdited = offer => !!offer && offer.preview.value !== offer.found.text;
+  // Offer to join the lines. The article changes only when the editor says so.
+  function offerJoin() {
+    const text = byId('article').value;
+    // The editor can have corrected the preview.
+    if (joinOffer?.article === text) return joinOffer.found;
+    joinOffer?.box.remove();
+    joinOffer = null;
+    const found = measured || blindReview ? null : brokenLines(text);
+    if (!found) return null;
+    const preview = node('textarea');
+    preview.id = 'joined-article';
+    preview.rows = 7;
+    preview.value = found.text;
+    preview.addEventListener('input', () => { dirty = true; });
+    const label = node('label', '이어 붙인 글 미리 보기', 'field');
+    label.htmlFor = preview.id;
+    const box = node('div', undefined, 'callout'), left = found.left ? '짧은 줄 ' + found.left + '곳은 제목일 수 있어 그대로 두었습니다. ' : '';
+    box.id = 'join-lines';
+    box.append(node('p', '문장 중간에서 줄이 바뀐 곳이 ' + (found.count + found.left) + '곳 있습니다. PDF나 메일에서 옮긴 글이면 문장이 조각난 채 검토 목록에 들어갑니다. ' +
+      left + '아래 글에서 띄어쓰기를 확인해 고친 뒤 이어 붙이세요. 그대로 두려면 이 안내를 지나치면 됩니다.'), label, preview,
+      button('줄바꿈을 이어 붙이기', () => {
+        takeJoined();
+        byId('article').dispatchEvent(new Event('input', {bubbles:true}));
+        message('article-status', '줄바꿈 ' + found.count + '곳을 이어 붙였습니다. ' + left + '본문을 확인하고 검토 목록을 만드세요.');
+        byId('article').focus();
+      }));
+    const stale = node('div');
+    stale.hidden = true;
+    stale.append(node('p', '본문이 바뀌었습니다. 위의 미리 보기는 바뀌기 전 본문을 이어 붙여 고친 것입니다. 이어 붙이기를 누르면 지금 본문 대신 그 글이 들어갑니다.'),
+      button('고친 미리 보기 버리기', () => {
+        joinOffer.article = null;
+        offerJoin();
+        byId('article').focus();
+      }));
+    box.append(stale);
+    byId('article').after(box);
+    joinOffer = {box, preview, article:text, found, stale};
+    return found;
+  }
+  function takeJoined() {
+    byId('article').value = joinOffer.preview.value;
+    joinOffer.box.remove();
+    joinOffer = null;
+  }
+  // Another text in the box above does not throw away a corrected preview.
+  function keepJoined() {
+    const old = isEdited(joinOffer) && joinOffer.article !== byId('article').value;
+    if (joinOffer) joinOffer.stale.hidden = !old;
+    return old ? null : offerJoin();
+  }
+  // After a no the same question does not come again.
+  function askForCorrected() {
+    if (!isEdited(joinOffer) || !joinOffer.stale.hidden || joinOffer.refused === joinOffer.preview.value) return;
+    if (confirm('‘이어 붙인 글 미리 보기’에서 고친 글이 아직 본문에 들어가지 않았습니다. 고친 글로 검토 목록을 만들까요? 취소하면 지금 본문으로 만들고, 고친 글은 ‘검토할 기사’에 남겨 둡니다.')) takeJoined();
+    else joinOffer.refused = joinOffer.preview.value;
+  }
   // Set while the button for the step back sends the form. Joining only the letters of the sources
   // leaves the article as it is, so its text does not tell the two states apart.
   let goingBack = false;
   byId('article-form').addEventListener('submit', event => {
     event.preventDefault();
+    if (!goingBack) askForCorrected();
     const typed = currentArticleDraft();
     if (!typed.trim()) return message('article-status', '검토할 기사를 붙여 넣으세요.', true);
     try {
@@ -1720,7 +1821,9 @@
       }
       if (wasLoose) recoveryMessage = ['풀어진 한글 자모를 합쳤습니다.', recoveryMessage].filter(Boolean).join(' ');
       latestImport++;
-      const first = !hasCommittedArticle;
+      const first = !hasCommittedArticle, stops = article !== text && !back && keepJoined();
+      if (stops) recoveryMessage = [recoveryMessage, '문장 중간에서 줄이 바뀐 곳이 ' + (stops.count + stops.left) + '곳 있습니다. ‘검토할 기사’를 열면 이어 붙일 수 있습니다.'].filter(Boolean).join(' ');
+      if (joinOffer?.stale.hidden === false) recoveryMessage = [recoveryMessage, '미리 보기에서 고친 글은 쓰지 않았습니다. ‘검토할 기사’에 그대로 있습니다.'].filter(Boolean).join(' ');
       if (article !== text) {
         byId('share-article-url').value = back?.url || '';
         sourcePhrases.clear();
@@ -1746,6 +1849,7 @@
     goingBack = false;
   });
   byId('article').addEventListener('input', () => {
+    keepJoined();
     clearFieldCopy();
     dirty = true;
     showBlindNotice();
@@ -2432,6 +2536,15 @@
           excerpt = citationRows([sourceRows()[metric.headerParagraph - 1], passage]);
         }
       }
+      const merged = passage.mergedLabels;
+      if (merged) {
+        const above = '위쪽 행의 ' + merged.labels.map(({column, label}) => (column || '첫 칸') + ' · ' + label).join(', ');
+        // Only the order of the cells tells whose row it is.
+        block.append(node('p', merged.short ? '머리글보다 칸이 적은 행입니다. ' + above + '에 딸린 행인지 원표에서 확인하세요.' :
+          above + ', 원표에서 확인', 'callout'));
+        // The row alone does not say whose number it holds.
+        if (excerpt === passage) excerpt = citationRows([...merged.rows, passage]);
+      }
       if (passage.context.length) {
         const details = node('details');
         details.append(node('summary', '주변 원문 확인'));
@@ -2478,7 +2591,7 @@
           block.append(button(label, () => browser.openAt(navigation.rowParagraph, navigation.year)));
         }
         const label = passage.labourScope || passage.wageBasis?.periodHeading ? '기간 표지와 구절을 함께 발췌' :
-          includeSpeaker ? '발언자 표지부터 이 문단까지 발췌' : '이 문단을 발췌문으로 사용';
+          includeSpeaker ? '발언자 표지부터 이 문단까지 발췌' : merged ? '표 머리글과 위쪽 행을 함께 발췌' : '이 문단을 발췌문으로 사용';
         block.append(button(label, () => useExcerpt(excerpt)));
         if (passage.wrappedOpening && excerpt === passage && !separateContext && !lookup.gap && lookup.state === 'ordinary') {
           const together = citationRows([passage.wrappedOpening, passage]);

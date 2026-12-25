@@ -136,6 +136,20 @@ class PreparePdfSource(unittest.TestCase):
                 self.assertFalse(output.exists())
                 self.assertEqual(list(pdf.parent.iterdir()), [pdf])
 
+    def test_a_missing_poppler_names_the_way_without_it(self):
+        with TemporaryDirectory() as folder:
+            pdf = Path(folder, 'source.pdf')
+            pdf.write_bytes(make_pdf(['Original file']))
+            result = subprocess.run([sys.executable, COMMAND, pdf], capture_output=True, env={'PATH': folder, 'PYTHONIOENCODING': 'utf-8'})
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(list(pdf.parent.iterdir()), [pdf])
+        # The Rust test of the built-in reader runs this command. The page and the manual give it too.
+        command = 'cargo run --release -p journal-pdf -- "원본.pdf" --builtin'
+        root = COMMAND.parent.parent
+        for text in [result.stderr.decode('utf-8'), *(Path(root, name).read_text(encoding='utf-8')
+                     for name in ['docs/verification-reader.md', 'docs/reader/document-file.js'])]:
+            self.assertIn(command, text)
+
     def test_extracted_text_and_hash_share_one_snapshot(self):
         data = make_pdf(['Original file'])
         with TemporaryDirectory() as folder:

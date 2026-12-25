@@ -2,9 +2,10 @@
 
 mod clauses;
 
+use crate::study::is_measured;
 use clauses::split_reported_clauses;
 pub(crate) use clauses::subjects_of;
-use journal_source::js::{Re, is_space, trim, trim_start};
+use journal_source::js::{Re, is_invisible, is_space, trim, trim_start};
 use journal_source::re;
 use std::ops::Range;
 
@@ -157,7 +158,9 @@ pub(crate) fn segments(article: &str) -> Vec<Range<usize>> {
     let mut emit = |unit: Range<usize>| {
         let raw = &article[unit.clone()];
         let text = trim(raw);
-        if !text.is_empty() {
+        // A line of zero-width spaces looks empty. The studies counted it as a unit.
+        let empty = text.chars().all(|c| is_invisible(c) || is_space(c)) && !is_measured();
+        if !text.is_empty() && !empty {
             let first = unit.start + raw.len() - trim_start(raw).len();
             result.extend(split_reported_clauses(text).into_iter().map(|p| first + p.start..first + p.end));
         }
@@ -226,6 +229,13 @@ mod tests {
     fn a_unit_ends_at_a_sentence_or_a_line() {
         assert_eq!(units("  참여자는 1.5배다. 끝났다!\n제목"), ["참여자는 1.5배다.", "끝났다!", "제목"]);
         assert!(units(" \n ").is_empty());
+    }
+
+    #[test]
+    fn a_line_of_invisible_characters_is_no_unit() {
+        let article = "첫 줄이다.\n\u{200b}\n둘째 줄이다.\n \u{2060}\u{feff}\n셋째 \u{200b}줄이다.";
+        assert_eq!(units(article), ["첫 줄이다.", "둘째 줄이다.", "셋째 \u{200b}줄이다."]);
+        crate::study::with_measured_rules(move || assert_eq!(units(article).len(), 5));
     }
 
     #[test]

@@ -18,5 +18,6 @@ pub mod names;
 pub mod period;
 pub mod search;
 pub mod source;
+pub mod study;
 pub mod transcript;
 pub mod trend;

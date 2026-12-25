@@ -1,5 +1,6 @@
 //! String and regular expression helpers with JavaScript semantics.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use unicode_normalization::UnicodeNormalization;
 
@@ -154,6 +155,17 @@ pub fn compact(text: &str) -> String {
 /// JavaScript `\s`, which includes the byte order mark and excludes U+0085.
 pub fn is_space(c: char) -> bool {
     c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
+}
+
+/// A character that nobody sees and that web pages leave inside words and on empty lines: zero-width
+/// spaces and joiners, the soft hyphen and the byte order mark.
+pub fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{ad}' | '\u{feff}')
+}
+
+/// The text without invisible characters, for comparing words.
+pub fn visible(text: &str) -> Cow<'_, str> {
+    if text.contains(is_invisible) { text.replace(is_invisible, "").into() } else { text.into() }
 }
 
 /// `text.trim()`.

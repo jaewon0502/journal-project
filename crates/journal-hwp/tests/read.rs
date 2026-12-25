@@ -216,6 +216,66 @@ fn labels_with_digits_are_repeated_but_amounts_are_not() {
     }
 }
 
+/// The rows and the notes of a table with one name over two rows of numbers.
+fn under_a_long_label(label: &str) -> (Vec<String>, Vec<String>) {
+    let cells = [
+        (0, 0, 1, 1, "사업"),
+        (0, 1, 1, 1, "구분"),
+        (0, 2, 1, 1, "2024년"),
+        (1, 0, 2, 1, label),
+        (1, 1, 1, 1, "예산"),
+        (1, 2, 1, 1, "378"),
+        (2, 1, 1, 1, "집행"),
+        (2, 2, 1, 1, "351"),
+    ];
+    let (text, notes) = read(&[merged(3, 3, &cells)]);
+    (text.lines().skip(1).map(str::to_owned).collect(), notes)
+}
+
+#[test]
+fn a_long_row_label_is_repeated_in_short() {
+    // Words of four letters, so that 39 characters end with a word.
+    let label = |length: usize| "가온지역 ".repeat(20).chars().take(length - 1).collect::<String>() + "업";
+    for (length, repeated) in [
+        (39, label(39)),
+        (40, label(40)),
+        (41, "가온지역 ".repeat(7) + "가온지역…"),
+        (60, "가온지역 ".repeat(7) + "가온지역…"),
+    ] {
+        let (rows, notes) = under_a_long_label(&label(length));
+        assert_eq!(rows, [format!("{}\t예산\t378", label(length)), format!("{repeated}\t집행\t351")]);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+    // One long word is cut, and never inside a number.
+    let (rows, _) = under_a_long_label(&("나".repeat(36) + "12345억원지원사업"));
+    assert_eq!(rows[1], "나".repeat(36) + "…\t집행\t351");
+}
+
+#[test]
+fn a_paragraph_beside_numbers_is_not_repeated_but_named() {
+    let sentences =
+        "이 사업은 마을 돌봄 공간을 넓히려고 시작했다. 올해는 세 곳을 더 열고 상담 인력을 늘린다.";
+    let list = "마을 돌봄 공간 확대 및 상담 인력 충원 ".repeat(6);
+    for text in [sentences, list.trim()] {
+        let (rows, notes) = under_a_long_label(text);
+        assert_eq!(rows[1], "\t집행\t351");
+        assert!(notes.len() == 1 && notes[0].contains("행 1개"), "{notes:?}");
+    }
+    // Remarks behind the numbers name no row.
+    let cells = [
+        (0, 0, 1, 1, "구분"),
+        (0, 1, 1, 1, "2024년"),
+        (0, 2, 1, 1, "비고"),
+        (1, 0, 1, 1, "예산"),
+        (1, 1, 1, 1, "378"),
+        (1, 2, 2, 1, sentences),
+        (2, 0, 1, 1, "집행"),
+        (2, 1, 1, 1, "351"),
+    ];
+    let (text, notes) = read(&[merged(3, 3, &cells)]);
+    assert!(text.ends_with("집행\t351\t") && notes.is_empty(), "{text} {notes:?}");
+}
+
 /// The evidence search ends a table at an empty line.
 #[test]
 fn an_empty_row_does_not_end_the_table() {

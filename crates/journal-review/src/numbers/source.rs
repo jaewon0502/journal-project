@@ -1,10 +1,12 @@
 //! The figures of one excerpt, with the units of its headings and the names beside them.
 
+use super::beside::{self, Base, Side};
 use super::dates::{self, Date, Span};
 use super::lists::List;
 use super::parse::{Amount, Figure, Label, Reading, fold, lines, number_at, read, within};
 use super::statistics::{self, Statistic};
 use super::units::Unit;
+use journal_source::finder::TableRows;
 use journal_source::js::{after, trim};
 use journal_source::names;
 use journal_source::re;
@@ -44,6 +46,9 @@ pub(super) struct Place {
     pub part: bool,
     /// Whether it is a figure of a study that measures no amount.
     pub statistic: Statistic,
+    /// What a change is measured against, and whether money was made or lost.
+    pub base: Option<Base>,
+    pub side: Option<Side>,
 }
 
 /// How many excerpts, and how many bytes of them, stay read.
@@ -103,6 +108,12 @@ impl Source {
         let dates = dates::all(&text, &figures);
         let spans = dates::spans(&text, &figures);
         share_unit_in_brackets(&text, &mut figures);
+        // 5명 of an article can be one side of 5-4.
+        for figure in &mut figures {
+            if let [Reading::Score(goals)] = figure.readings[..] {
+                figure.readings.extend(goals.map(|goal| Reading::Amount(Amount::whole(goal))));
+            }
+        }
         let mut places = places(&text, &figures);
         statistics::mark(&text, &mut figures, &mut places);
         for (figure, place) in figures.iter_mut().zip(&places) {
@@ -245,13 +256,18 @@ const MOST_NAMES: usize = 40;
 pub(super) fn places(text: &str, figures: &[Figure]) -> Vec<Place> {
     let mut places = vec![Place::default(); figures.len()];
     let mut header: Option<Header> = None;
+    let merged = merged_rows(text);
     for (number, line) in lines(text).enumerate() {
         let amounts: Vec<usize> = within(figures, &line).filter(|i| counts(&figures[*i])).collect();
         for (column, amount) in amounts.iter().enumerate() {
             (places[*amount].line, places[*amount].column) = (number, column);
         }
         let Some(first) = amounts.first() else {
-            if !line.is_empty() {
+            // Between the names of the columns and a row stand the labels, 가람 alone, and marks for a gap.
+            let inside = merged
+                .as_ref()
+                .is_some_and(|(rows, _)| rows.is_below_heading(number) || text[line.clone()].trim() == "[…]");
+            if !line.is_empty() && !inside {
                 header = Some(Header { number, line, ruled: None, spaced: None });
             }
             continue;
@@ -263,8 +279,21 @@ pub(super) fn places(text: &str, figures: &[Figure]) -> Vec<Place> {
             in_prose(text, figures, &line, &amounts, &mut places);
             continue;
         }
-        let row = words(text, line.start..figures[*first].range.start, figures, false);
+        let mut row = words(text, line.start..figures[*first].range.start, figures, false);
         let (mut cell, mut from) = (0, line.start);
+        if let Some((merged, lines)) = &merged {
+            let label = |(column, label): (usize, &usize)| {
+                let line = &lines[*label];
+                let cell = merged.cell(*label, &text[line.clone()], column)?;
+                Some(words(text, line.start + cell.start..line.start + cell.end, figures, false))
+            };
+            let labels = merged.labels(number).iter().enumerate().filter_map(label).flatten();
+            row = labels.chain(row).collect();
+            if let Some(header) = header.as_ref().filter(|_| merged.missing(number) > 0) {
+                let count = |line: &Range<usize>| ruled_cells(text, line.clone()).len();
+                cell = count(&header.line).saturating_sub(count(&line));
+            }
+        }
         for (column, amount) in amounts.iter().enumerate() {
             let to = figures[*amount].range.start;
             cell += text[from..to].matches(['|', '\t']).count();
@@ -281,7 +310,17 @@ pub(super) fn places(text: &str, figures: &[Figure]) -> Vec<Place> {
             place.own = place.names.len();
         }
     }
+    beside::mark(text, figures, &mut places);
     places
+}
+
+/// The lines of an excerpt and the rows of its tables, if one stands under a merged cell.
+fn merged_rows(text: &str) -> Option<(TableRows, Vec<Range<usize>>)> {
+    if !text.contains(['|', '\t']) {
+        return None;
+    }
+    let rows = TableRows::read(lines(text).map(|line| (&text[line], true)));
+    rows.has_labels().then(|| (rows, lines(text).collect()))
 }
 
 /// The line above a table with the names in its cells.
@@ -403,7 +442,8 @@ pub(super) fn words(text: &str, range: Range<usize>, figures: &[Figure], compare
     let mut names = vec![];
     let mut at = range.start;
     let plain = |words: &str, names: &mut Vec<String>| {
-        for word in re!(r"[가-힣A-Za-z]+").match_all(words) {
+        let words = beside::one_time(words, compared);
+        for word in re!(r"[가-힣A-Za-z]+").match_all(&words) {
             if !compared && word.all().ends_with("보다") {
                 continue;
             }
@@ -438,7 +478,7 @@ pub(super) fn words(text: &str, range: Range<usize>, figures: &[Figure], compare
                 }
                 Reading::Clock(minutes, _) => names.push(format!("{}:{:02}", minutes / 60, minutes % 60)),
                 Reading::Label(label) => names.push(format!("{}{}", label.number, label.kind)),
-                Reading::Amount(_) => {}
+                Reading::Amount(_) | Reading::Score(_) => {}
             }
         }
     }

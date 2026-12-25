@@ -2,7 +2,7 @@
 
 use super::dates::{self, Date, Part};
 use super::units::{Unit, ends_number, ends_word, unit_at};
-use journal_source::js::{Caps, after, before, is_space, trim_end};
+use journal_source::js::{Caps, after, before, is_invisible, is_space, trim_end};
 use journal_source::re;
 use std::ops::Range;
 
@@ -22,6 +22,22 @@ pub(super) struct Amount {
     pub sign: Sign,
     /// The words for the editor, without the sign.
     pub text: String,
+}
+
+impl Amount {
+    /// A whole number without a unit.
+    pub fn whole(number: u32) -> Self {
+        Self {
+            value: f64::from(number),
+            unit: Unit::Bare,
+            size: 1.0,
+            step: 1.0,
+            rounded: false,
+            bound: Bound::Exact,
+            sign: Sign::None,
+            text: number.to_string(),
+        }
+    }
 }
 
 /// The sign that is printed before an amount.
@@ -62,6 +78,8 @@ pub(super) enum Reading {
     Date(Date, Part),
     /// Minutes of the day, and whether the half of the day is certain.
     Clock(u32, bool),
+    /// 3-1, 3:1 or 3대1 of a game or a vote. The other side writes it the other way round.
+    Score([u32; 2]),
     Label(Label),
 }
 
@@ -91,8 +109,8 @@ impl Figure {
     }
 }
 
-/// Writes full-width digits, dashes, dots and spaces in one way. Every character stays one
-/// character, so that offsets can be counted back.
+/// Writes full-width digits, dashes, dots and spaces in one way and leaves out invisible characters.
+/// Every other character stays one character, so that offsets can be counted back.
 pub(super) fn fold(text: &str) -> String {
     let one = |c: char| match c {
         '∼' | '〜' | '～' | '–' | '—' => '~',
@@ -106,7 +124,7 @@ pub(super) fn fold(text: &str) -> String {
         _ if is_space(c) => ' ',
         _ => c,
     };
-    text.chars().map(one).collect()
+    text.chars().filter(|c| !is_invisible(*c)).map(one).collect()
 }
 
 /// The figures of a folded text in their order.
@@ -185,6 +203,9 @@ impl Reader<'_> {
 
     fn digits(&mut self, at: usize) -> Option<usize> {
         let (rest, earlier) = (after(self.text, at, 40), before(self.text, at, 8));
+        if let Some(end) = self.score(at, rest) {
+            return Some(end);
+        }
         if let Some(name) = name_with_number(rest, earlier) {
             return Some(at + name);
         }
@@ -199,6 +220,26 @@ impl Reader<'_> {
         let end = range.end;
         self.figures.push(Figure { range, readings: vec![reading] });
         Some(end)
+    }
+
+    /// 3-1로 이겼다, 3:1 승리, 5대4로 가결. 3대1로 can also be odds.
+    fn score(&mut self, at: usize, rest: &str) -> Option<usize> {
+        const END: &str = r"(?:이[겼기긴]|졌|지[고며]|진\s|비[겼긴]|꺾|눌[렀러]|제압|완파|격파|대파|물리[쳤치친]|잡[았고은]|앞[섰서선]|뒤[졌진지]|끝[났내난]|마[쳤무]|무너|탈락|우승|진출|가결|부결|합헌|위헌|기각|인용)";
+        const RESULT: &str =
+            r"[가-힣]{0,3}(?:의견|승리|승부|패배|무승부|[승패](?=[을를이가은는으로]|[,.\s]|$))";
+        let found = re!(format!(
+            r"^(\d{{1,3}})\s?(?:([-:])|대)\s?(\d{{1,3}})(?=\s?으?로\s(?:[가-힣]+\s){{0,3}}?{END}|\s?으?로\s{RESULT}|\s?{RESULT})"
+        ))
+        .exec(rest)?;
+        let goals = [value(&found, 1)?, value(&found, 3)?];
+        self.push(at..at + found.end(), Reading::Score(goals));
+        if found.get(2).is_none()
+            && goals[1] == 1
+            && let Some(odds) = self.fraction(at, rest).and_then(|_| self.figures.pop())
+        {
+            self.figures.last_mut()?.readings.extend(odds.readings);
+        }
+        Some(at + found.end())
     }
 
     /// 제12조의2, 표 3, 4인 가구.
@@ -297,6 +338,13 @@ impl Reader<'_> {
             return Some(end);
         }
         let glued = after(self.text, end, 12);
+        // 0.7p and +12p are points of an index. 35p can be a page.
+        if plain && re!(r"^p(?![A-Za-z\d])").test(glued) {
+            let sign = self.sign(before(self.text, at, 8), Unit::Point);
+            if number.step < 1.0 || sign != Sign::None {
+                return Some(self.add(at, end + 1, &number, Unit::Point, 1.0));
+            }
+        }
         if plain && glued.starts_with(|c: char| c.is_ascii_alphabetic()) {
             return Some(end);
         }
@@ -566,7 +614,9 @@ impl Reader<'_> {
                         amount.text.trim_start_matches(|c: char| c.is_ascii_digit() || ".,".contains(c))
                     );
                     let (value, step) = (bare.value * size, bare.step * size);
-                    Reading::Amount(Amount { value, step, text, bound: Bound::Exact, ..amount.clone() })
+                    // -9~2℃ begins below zero.
+                    let (sign, bound) = (bare.sign, Bound::Exact);
+                    Reading::Amount(Amount { value, step, text, bound, sign, ..amount.clone() })
                 }
                 Reading::Date(_, part)
                     if listed && *part != Part::Year && part.is_possible(bare.value as u32) =>
@@ -663,18 +713,18 @@ fn name_with_number(rest: &str, earlier: &str) -> Option<usize> {
     );
     // 5·18 민주화운동 is a name, and 3·4월 is a list.
     let event = re!(
-        r"^\d{1,2}·\d{1,2}(?![\d·~,.])(?=\s|$|[^가-힣]|절(?![가-힣])|운동|혁명|항쟁|전쟁|민주|사건|사태|참사|선언|만세|정신)|^\d{1,2}\.\d{1,2}\s?(?:비상계엄|계엄|혁명|항쟁|민주화|사태|참사|지방선거|총선|대선)"
+        r"^3[-.]1절(?![가-힣])|^\d{1,2}·\d{1,2}(?![\d·~,.])(?=\s|$|[^가-힣]|절(?![가-힣])|운동|혁명|항쟁|전쟁|민주|사건|사태|참사|선언|만세|정신)|^\d{1,2}\.\d{1,2}\s?(?:비상계엄|계엄|혁명|항쟁|민주화|사태|참사|지방선거|총선|대선)"
     );
     // 2020=100 is the base of an index.
     let base = re!(r"^\d{4}(?:\.\d{1,2})?\s?=\s?100(?![\d,.%])");
     let generation = re!(r"^(?:1020|2030|3040|4050|5060|6070)\s?(?:세대|여성|남성|청년)");
-    // 3-2로 이겼다: the other side writes it the other way round.
-    let score = re!(r"^\d{1,3}[-:]\d{1,3}(?=\s?(?:로|으로|승|패|무승부|완승|역전))");
+    // 3-2로 옮겼다. A score has been read before.
+    let place = re!(r"^\d{1,3}[-:]\d{1,3}(?=\s?(?:로|으로|승|패|무승부|완승|역전))");
     let list_mark = re!(r"^\d{1,2}[.)](?!\s?\d)(?=\s|[가-힣])");
     let starts_line = earlier.rsplit('\n').next().is_some_and(|line| line.trim().is_empty())
         && (earlier.contains('\n') || earlier.chars().count() < 8);
     let name = telephone.exec(rest).or_else(|| document.exec(rest)).or_else(|| generation.exec(rest));
-    let name = name.or_else(|| score.exec(rest)).or_else(|| base.exec(rest));
+    let name = name.or_else(|| place.exec(rest)).or_else(|| base.exec(rest));
     let name = name.or_else(|| event.exec(rest).filter(|name| unit_at(rest, name.end()).is_none()));
     name.or_else(|| list_mark.exec(rest).filter(|_| starts_line)).map(|name| name.end())
 }

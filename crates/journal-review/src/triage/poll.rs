@@ -1,5 +1,6 @@
 //! Comparisons of two shares in an opinion poll.
 
+use crate::study;
 use journal_source::re;
 use std::collections::HashSet;
 
@@ -43,8 +44,18 @@ pub(super) fn review_hint(text: &str, previous: &str) -> Option<String> {
     if !interprets && share.match_all(text).len() < 2 && !reported_gap.test(text) {
         return None;
     }
+    // Two parties without a share: 민주당이 오차범위 안에서 국민의힘을 앞섰다. Only a poll has such a margin.
+    let compared = re!(
+        r"[가-힣](?<!격차|차이)[은는이가]\s[^.!?]*오차\s*범위(?:를|의|에서)?\s*(?:밖|안|이?[내외]|벗어|넘)[^.!?]*(?:앞[서섰선]|뒤[지졌진처]|우세|우위|열세|접전|경합|이[겼기긴])"
+    );
+    // 두 후보는 오차범위 안에서 박빙이다.
+    let parties = || {
+        re!(r"오차\s*범위\s*(?:밖|안|이?내)에서").test(text)
+            && re!(r"후보|국민의힘|[가-힣]{2,}당(?:[은는이가을를과와]|보다|\s)").test(text)
+    };
+    let margin = (compared.test(text) || parties()) && !study::is_measured();
     // Use the preceding poll for a short follow-up about its gap, never across paragraphs.
-    if !has_poll_pair(text) && !(interprets && follow_up.test(text) && has_poll_pair(previous)) {
+    if !margin && !has_poll_pair(text) && !(interprets && follow_up.test(text) && has_poll_pair(previous)) {
         return None;
     }
     let observed = "조사표에서 두 비율의 조사 시점·응답자 집단·문항이 같은지 확인하고, 표에 나온 값의 차이를 퍼센트포인트(%p)로 대조하세요.";
@@ -77,5 +88,31 @@ mod tests {
         assert!(review_hint(follow_up, "").is_none());
         assert!(review_hint(follow_up, POLL).is_some_and(|hint| hint.contains("신뢰구간")));
         assert!(review_hint(POLL, "").is_some_and(|hint| !hint.contains("신뢰구간")));
+    }
+
+    #[test]
+    fn a_margin_of_error_between_two_parties_is_a_comparison() {
+        for text in [
+            "민주당이 오차범위 안에서 국민의힘을 앞섰다.",
+            "국민의힘이 오차범위 안에서 민주당을 앞섰다.",
+            "두 사람은 오차 범위 내에서 접전을 벌였다.",
+            "A 후보가 B 후보를 오차범위 밖에서 따돌렸다.",
+            "A 후보가 오차범위 안에서 B 후보를 제쳤다.",
+            "두 후보는 오차범위 안에서 박빙이다.",
+            "민주당이 국민의힘보다 오차범위 밖에서 높았다.",
+        ] {
+            assert!(review_hint(text, "").is_some_and(|hint| hint.contains("신뢰구간")), "{text}");
+        }
+        for text in [
+            "오차범위 밖 우세였다.",
+            "표본오차는 95% 신뢰수준에서 ±3.1%p다.",
+            "격차는 오차범위 안이다.",
+            "두 저울의 값은 오차범위 안에서 같았다.",
+        ] {
+            assert!(review_hint(text, "").is_none(), "{text}");
+        }
+        crate::study::with_measured_rules(|| {
+            assert!(review_hint("민주당이 오차범위 안에서 국민의힘을 앞섰다.", "").is_none());
+        });
     }
 }

@@ -4,6 +4,7 @@ mod policy;
 mod poll;
 
 use crate::decision::{divides_reported_words, is_byline_or_credit, require_reported_fact};
+use crate::numbers::measures;
 use crate::reading;
 use crate::segments::subjects_of;
 use crate::study;
@@ -103,8 +104,10 @@ pub(crate) fn triage(text: &str, previous: &str) -> Triage {
     let event = event_fact().test(text);
     let opinion = (number || event) && may_be_an_opinion(text, speech || suspicion);
     let (judgment, passed_on) = (judges(text) || duty(text), !speech && passes_on(text));
+    // The studies had this line beside dates too.
+    let measured = if study::is_measured() { amount(text) } else { measures(text) };
     let figure_hint = poll::review_hint(text, previous)
-        .or_else(|| amount(text).then(|| "수치의 기간, 단위, 분모와 비교 기준을 확인하세요.".into()));
+        .or_else(|| measured.then(|| "수치의 기간, 단위, 분모와 비교 기준을 확인하세요.".into()));
     let hint = |shown: bool, hint: &str| shown.then(|| hint.to_owned());
     let mut hints: Vec<_> = [
         hint(

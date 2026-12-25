@@ -10,6 +10,19 @@
   const status = byId('document-file-status');
   // The timed studies keep the messages that they were measured with.
   const MEASURED = /[?&](?:field|study)=1(?:&|$)/u.test(root.location?.search ?? '');
+  // Files that editors often get and that this page does not read, with the way that works. The name of
+  // the file stays out of the command: a shell would run what stands in it.
+  const COPIED = '필요한 부분을 복사해 아래 ‘원자료 본문’에 붙여 넣으세요.';
+  const OTHER_KINDS = [
+    [/\.pdf$/iu, 'PDF 파일은 이 화면에서 바로 열 수 없습니다. 받아 둔 저장소 폴더의 터미널에서 python3 tools/prepare_pdf_source.py "원본.pdf"를 실행하고, 만들어진 .journal-source.json을 여기서 여세요. ' +
+      'Poppler가 없으면 cargo run --release -p journal-pdf -- "원본.pdf" --builtin을 실행하세요. 터미널을 쓰지 않는다면 PDF에서 ' + COPIED],
+    [/\.hwpx?$/iu, '한글 문서는 이 화면에서 바로 열 수 없습니다. 받아 둔 저장소 폴더의 터미널에서 cargo run --release -p journal-hwp -- "원본.hwp"를 실행하고, 만들어진 .journal-source.json을 여기서 여세요. ' +
+      '터미널을 쓰지 않는다면 한글에서 ' + COPIED],
+    [/\.(?:xls[xmb]?|csv|tsv|ods)$/iu, '엑셀·CSV 파일은 이 화면에서 열 수 없습니다. 표 프로그램에서 연 뒤 머리글과 단위가 적힌 줄까지 함께 복사해 아래 ‘원자료 본문’에 붙여 넣으세요.'],
+    [/\.docx?$/iu, '워드 문서는 이 화면에서 열 수 없습니다. 워드에서 ' + COPIED]
+  ];
+  // The picker greys out a kind that is not listed, so nobody would see the advice.
+  if (!MEASURED) sourceInput.accept += ',.pdf,.hwp,.hwpx,.xls,.xlsx,.xlsm,.xlsb,.csv,.tsv,.ods,.doc,.docx';
   let current = null;
   let web = null;
   let pdfUrl = '';
@@ -143,6 +156,8 @@
     try {
       if (/\.html?$/iu.test(file.name) && file.size > 16 * 1024 * 1024) throw new Error('16 MB 이하의 HTML 파일을 선택하거나 본문을 직접 붙여넣으세요.');
       const bytes = await readBytes(file);
+      const other = !MEASURED && OTHER_KINDS.find(([name]) => name.test(file.name));
+      if (other) throw new Error(other[1]);
       let raw;
       try { raw = new TextDecoder('utf-8', {fatal:true}).decode(bytes); }
       catch { throw new Error('파일을 UTF-8로 저장한 뒤 다시 선택하세요.'); }
